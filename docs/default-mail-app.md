@@ -172,10 +172,32 @@ provisioning profile の生成に失敗してビルド/署名が壊れる**
    - OTA 配信 (`docs/ota-deploy.md`、ad-hoc 署名) に使う
      `Config/Local.xcconfig` ではフラグを立てない (`NO` のまま)。立てると
      OTA 配信が毎回失敗する。OTA 版ではデフォルトメール設定は使えない。
-   - 実機で使えるのは TestFlight 版のみ。Xcode Cloud のワークフロー環境
-     変数に `OTEGAMI_MAIL_CLIENT_ENTITLEMENT = YES` を登録する
-     (`ci_scripts/ci_post_clone.sh` が `Local.xcconfig` に書き出す。
-     `docs/xcode-cloud.md` 参照)。
+   - App Store 署名のアプリは TestFlight / App Store 経由でしか
+     インストールできないので、OTA 版でこの entitlement を使う方法は無い。
+     実機で使えるのは TestFlight 版のみ。
+   - **Xcode Cloud では付けられない。** ワークフロー環境変数に
+     `OTEGAMI_MAIL_CLIENT_ENTITLEMENT = YES` を登録すると、Xcode Cloud が
+     配布先にかかわらず行う Ad Hoc 向け export が上と同じエラーで失敗し、
+     Archive アクション全体が失敗扱いになる (TestFlight へは何も届かない。
+     2026-12 の v1.14.17 で発生)。
+   - そのため entitlement 付きの TestFlight ビルドは手元で作る:
+     1. リリースする tag を checkout した作業ツリー (配信用 worktree 等) の
+        `Config/Local.xcconfig` にだけ `OTEGAMI_MAIL_CLIENT_ENTITLEMENT = YES`
+        を足す (OTA 配信に使う方の `Local.xcconfig` には足さない)。値は
+        Xcode Cloud のワークフロー環境変数と揃える
+        (`asc web xcode-cloud env-vars list` で確認できる)。
+     2. `xcodebuild archive` に `CURRENT_PROJECT_VERSION=<App Store Connect
+        上の最大ビルド番号 + 1>` を渡してアーカイブする
+        (`asc builds list --app <APP_ID>` で確認)。
+     3. `method = app-store-connect` の exportOptions で
+        `xcodebuild -exportArchive` し、`codesign -d --entitlements -` で
+        `com.apple.developer.mail-client => true` と
+        `aps-environment => production` を確認する。
+     4. `asc builds upload --app <APP_ID> --ipa <ipa> --version <版>
+        --build-number <番号>` でアップロードする。
+   - Xcode Cloud のビルド番号は手元アップロードの分を知らずに進むので、
+     次に Xcode Cloud で TestFlight へ出すときに番号が衝突しうる
+     (App Store Connect のワークフロー設定で次のビルド番号を上げておく)。
 2. **`Config/Local.xcconfig` にフラグを立てる** (App Store 配布用に手元で
    archive する場合のみ。上の既知の制限参照。無ければ
    `Config/Local.xcconfig.sample` からコピーして作成):
