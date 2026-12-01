@@ -197,7 +197,11 @@ provisioning profile の生成に失敗してビルド/署名が壊れる**
         --build-number <番号>` でアップロードする。
    - Xcode Cloud のビルド番号は手元アップロードの分を知らずに進むので、
      次に Xcode Cloud で TestFlight へ出すときに番号が衝突しうる
-     (App Store Connect のワークフロー設定で次のビルド番号を上げておく)。
+     — 手元でアップロードした番号より大きくしておく:
+     `asc web xcode-cloud settings next-build-number set --product-id
+     <Xcode Cloud product ID> --value <番号> --confirm`
+     (`asc web ...` は Apple ID の web セッションが要る。product ID は
+     `asc web xcode-cloud products` で分かる)。
 2. **`Config/Local.xcconfig` にフラグを立てる** (App Store 配布用に手元で
    archive する場合のみ。上の既知の制限参照。無ければ
    `Config/Local.xcconfig.sample` からコピーして作成):
