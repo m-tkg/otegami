@@ -138,4 +138,16 @@ struct AppDelegatePushNotificationActionTests {
         let payload = AppDelegate.parsePayload(["accountId": "account-1", "uidNext": 42])
         #expect(payload?.latestUid == nil)
     }
+
+    @Test
+    func messageIdentityIsReadFromStampedUserInfo() {
+        let userInfo: [AnyHashable: Any] = [
+            "accountId": "account-1", "uidNext": 42,
+            PushNotificationMessageIdentity.rowIdKey: NSNumber(value: 7),
+            PushNotificationMessageIdentity.headerMessageIdKey: "<abc@example.test>",
+        ]
+        #expect(PushNotificationMessageIdentity(userInfo: userInfo)
+            == PushNotificationMessageIdentity(rowId: 7, headerMessageId: "<abc@example.test>"))
+        #expect(PushNotificationMessageIdentity(userInfo: ["accountId": "account-1", "uidNext": 42]) == nil)
+    }
 }

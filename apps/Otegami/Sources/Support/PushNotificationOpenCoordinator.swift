@@ -1,4 +1,5 @@
 import Foundation
+import SyncEngine
 
 /// プッシュ通知の default action (本体タップ) から `MailScreenView` へ「開く
 /// べきメール」を橋渡しする。`AppDelegate` は `AppEnvironment` (SwiftUI
@@ -30,8 +31,12 @@ final class PushNotificationOpenCoordinator {
 
     private init() {}
 
-    func setPendingRequest(accountId: String, uidNext: Int, latestUid: Int64? = nil) {
-        pendingRequest = PushNotificationOpenRequest(accountId: accountId, uidNext: uidNext, latestUid: latestUid)
+    func setPendingRequest(
+        accountId: String, uidNext: Int, latestUid: Int64? = nil, identity: PushNotificationMessageIdentity? = nil
+    ) {
+        pendingRequest = PushNotificationOpenRequest(
+            accountId: accountId, uidNext: uidNext, latestUid: latestUid, identity: identity
+        )
         NotificationCenter.default.post(name: Self.didUpdateNotification, object: nil)
     }
 
@@ -54,6 +59,10 @@ struct PushNotificationOpenRequest: Equatable {
     /// リレーからの push — その場合だけ `uidNext - 1` の推測に落ちる
     /// (`PushNotificationActionExecutor.targetUID(uidNext:latestUid:)`)。
     let latestUid: Int64?
+    /// Extension が通知へ刻んだメールボックス非依存の識別子。通知後に
+    /// アーカイブされたメールを開くためのフォールバック (`nil` は刻印の無い
+    /// 通知 — `docs/push-notification-actions.md`の既知の制限)。
+    var identity: PushNotificationMessageIdentity? = nil
 }
 
 /// `AppEnvironment.resolvePushNotificationOpenTarget` の解決結果 —

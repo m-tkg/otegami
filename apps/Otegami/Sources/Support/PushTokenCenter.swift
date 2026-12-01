@@ -291,9 +291,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             // branch calls back immediately and does nothing async —
             // target resolution lives in `PushNotificationOpenView` now.
             completionHandler()
+            // アーカイブ済みメールを開くための識別子 (Extension が刻印)。
+            let identity = PushNotificationMessageIdentity(userInfo: response.notification.request.content.userInfo)
             Task { @MainActor in
                 PushNotificationOpenCoordinator.shared.setPendingRequest(
-                    accountId: payload.accountId, uidNext: payload.uidNext, latestUid: payload.latestUid
+                    accountId: payload.accountId, uidNext: payload.uidNext, latestUid: payload.latestUid,
+                    identity: identity
                 )
             }
             return

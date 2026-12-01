@@ -264,6 +264,90 @@ struct PushNotificationActionExecutorTests {
         #expect(target == nil)
     }
 
+    // MARK: resolveOpenTarget — アーカイブ済みメール (identity フォールバック)
+
+    private func insertMailbox(accountId: String, path: String, role: MailboxRoleRecord, database: AppDatabase) async throws -> MailboxRecord {
+        try await database.dbWriter.write { db -> MailboxRecord in
+            var record = MailboxRecord(accountId: accountId, path: path, displayPath: path, role: role, uidValidity: 1)
+            try record.insert(db)
+            return record
+        }
+    }
+
+    private func setHeaderMessageId(_ headerId: String, messageId: Int64, database: AppDatabase) async throws {
+        try await database.dbWriter.write { db in
+            try db.execute(sql: "UPDATE message SET messageId = ? WHERE id = ?", arguments: [headerId, messageId])
+        }
+    }
+
+    @Test("resolveOpenTarget finds an archived (relocated, placeholder-uid) row by row id")
+    func resolveOpenTargetFindsArchivedRowByRowId() async throws {
+        let database = try AppDatabase.makeInMemory()
+        let (account, inbox) = try await makeAccountWithInbox(database: database)
+        let archive = try await insertMailbox(accountId: account.id, path: "Archive", role: .archive, database: database)
+        let (threadId, messageId) = try await insertSingleMessageThread(accountId: account.id, mailboxId: inbox.id!, uid: 42, database: database)
+        // `MessageRemoval.commit(.archive)` と同じ: 同じ行 id のまま mailbox/uid を付け替える。
+        try await database.dbWriter.write { db in
+            try db.execute(sql: "UPDATE message SET mailboxId = ?, uid = ? WHERE id = ?", arguments: [archive.id!, -messageId, messageId])
+        }
+
+        let without = await PushNotificationActionExecutor.resolveOpenTarget(accountId: account.id, uidNext: 43, database: database)
+        #expect(without == nil)
+        let target = await PushNotificationActionExecutor.resolveOpenTarget(
+            accountId: account.id, uidNext: 43, identity: .init(rowId: messageId), database: database
+        )
+        #expect(target?.threadId == threadId)
+        #expect(target?.messageId == messageId)
+    }
+
+    @Test("resolveOpenTarget finds a Gmail-style deleted INBOX row via the header Message-ID in All Mail")
+    func resolveOpenTargetFindsAllMailCopyByHeaderMessageId() async throws {
+        let database = try AppDatabase.makeInMemory()
+        let (account, _) = try await makeAccountWithInbox(database: database)
+        let allMail = try await insertMailbox(accountId: account.id, path: "[Gmail]/All Mail", role: .all, database: database)
+        let other = try await insertMailbox(accountId: account.id, path: "Other", role: .none, database: database)
+        let (_, otherId) = try await insertSingleMessageThread(accountId: account.id, mailboxId: other.id!, uid: 5, database: database)
+        let (threadId, messageId) = try await insertSingleMessageThread(accountId: account.id, mailboxId: allMail.id!, uid: 900, database: database)
+        try await setHeaderMessageId("<m1@example.test>", messageId: otherId, database: database)
+        try await setHeaderMessageId("<m1@example.test>", messageId: messageId, database: database)
+
+        // rowId は削除済みの INBOX 行を指す (もう無い) ので header にフォールバックし、All Mail を優先する。
+        let target = await PushNotificationActionExecutor.resolveOpenTarget(
+            accountId: account.id, uidNext: 43,
+            identity: .init(rowId: 99_999, headerMessageId: " <m1@example.test> "), database: database
+        )
+        #expect(target?.threadId == threadId)
+        #expect(target?.messageId == messageId)
+    }
+
+    @Test("resolveOpenTarget rejects a row id belonging to a different account")
+    func resolveOpenTargetRejectsRowIdFromOtherAccount() async throws {
+        let database = try AppDatabase.makeInMemory()
+        let (account, _) = try await makeAccountWithInbox(database: database)
+        let otherAccount = AccountRecord(
+            displayName: "Other", email: "test2@otegami.test", authType: .password,
+            imapHost: "localhost", imapPort: 1143, imapSecurity: .plain, imapUsername: "test2@otegami.test"
+        )
+        try await database.dbWriter.write { db in try otherAccount.insert(db) }
+        let otherInbox = try await insertMailbox(accountId: otherAccount.id, path: "INBOX", role: .inbox, database: database)
+        let (_, foreignId) = try await insertSingleMessageThread(accountId: otherAccount.id, mailboxId: otherInbox.id!, uid: 1, database: database)
+
+        let target = await PushNotificationActionExecutor.resolveOpenTarget(
+            accountId: account.id, uidNext: 43, identity: .init(rowId: foreignId), database: database
+        )
+        #expect(target == nil)
+    }
+
+    @Test("resolveOpenTarget returns nil without identity when the INBOX row is gone")
+    func resolveOpenTargetReturnsNilWithoutIdentity() async throws {
+        let database = try AppDatabase.makeInMemory()
+        let (account, _) = try await makeAccountWithInbox(database: database)
+        let target = await PushNotificationActionExecutor.resolveOpenTarget(
+            accountId: account.id, uidNext: 43, identity: nil, database: database
+        )
+        #expect(target == nil)
+    }
+
     // MARK: fetchAndResolveOpenTarget — INBOX優先同期を伴う通知タップ
 
     /// `resolveOpenTarget`の`FetchedEnvelope`版ヘルパー — サーバー側に

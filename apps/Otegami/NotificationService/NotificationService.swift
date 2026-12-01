@@ -822,6 +822,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                 Self.logger.notice("enrich: incrementalSync completed after delivery; discarded late content update")
             }
         }
+        stampMessageIdentity(of: syncOutcome.message)
         if let badgeCount = decision.badgeCount {
             applyTrueBadgeCount(badgeCount)
         }
@@ -844,6 +845,22 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         // suspended database just silently skips this.
         if let relayBodyPreview, let messageId = syncOutcome.message?.id {
             await Self.writeBackRelaySnippetIfNeeded(messageId: messageId, bodyPreview: relayBodyPreview)
+        }
+    }
+
+    /// 同期済みの行のローカル `id` とヘッダ `Message-ID` を通知の `userInfo`
+    /// へ刻む — 通知後にそのメールをアーカイブしても本体タップで開けるように
+    /// (`PushNotificationMessageIdentity`の doc comment)。`decoratedContentIfAvailable`
+    /// は配信時点の `original.userInfo` を写すので、配信前のここで刻めば保たれる。
+    /// 配信後に同期が終わった場合は `withPending` が破棄する (従来どおり)。
+    private func stampMessageIdentity(of message: MessageRecord?) {
+        guard let message else { return }
+        let identity = PushNotificationMessageIdentity(rowId: message.id, headerMessageId: message.messageId)
+        deliveryGate.withPending {
+            guard let content = bestAttemptContent else { return }
+            var userInfo = content.userInfo
+            identity.stamp(into: &userInfo)
+            content.userInfo = userInfo
         }
     }
 
@@ -1267,7 +1284,14 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         // user still sees sender + subject instead of losing all
         // enrichment to the generic fallback.
         let sender = envelope.from.first
+        // 読み取り専用経路にはローカル行が無いのでヘッダ Message-ID だけ刻む。
+        let identity = PushNotificationMessageIdentity(headerMessageId: envelope.messageId)
         deliveryGate.withPending {
+            if let content = bestAttemptContent {
+                var userInfo = content.userInfo
+                identity.stamp(into: &userInfo)
+                content.userInfo = userInfo
+            }
             bestAttemptContent?.title = NotificationEnrichment.title(
                 preferences: preferences, senderName: sender?.name, senderAddress: sender?.address
             )
