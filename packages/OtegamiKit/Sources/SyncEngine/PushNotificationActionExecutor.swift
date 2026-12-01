@@ -379,10 +379,39 @@ public enum PushNotificationActionExecutor {
         ) {
             return found
         }
-        guard let identity else { return nil }
         return try? await database.dbWriter.read { db in
-            try resolveByIdentity(identity, accountId: accountId, db: db)
+            if let trail = try resolveTrailIdentity(
+                accountId: accountId, uidNext: uidNext, latestUid: latestUid, db: db
+            ), let found = try resolveByIdentity(trail, accountId: accountId, db: db) {
+                return found
+            }
+            guard let identity else { return nil }
+            return try resolveByIdentity(identity, accountId: accountId, db: db)
         }
+    }
+
+    /// `(INBOX, targetUID)` から `messageRelocationTrail` (アーカイブ時に
+    /// `MessageRemoval.commit` が残す移動元記録) の最新行を引き、識別子に
+    /// 直す。Notification Service Extension の刻印は 5 秒表示予算内に同期が
+    /// 終わらないと (Gmail) 間に合わないので、こちらを先に試す。
+    private static func resolveTrailIdentity(
+        accountId: String, uidNext: Int, latestUid: Int64?, db: Database
+    ) throws -> PushNotificationMessageIdentity? {
+        guard let inbox = try MailboxRecord
+            .filter(Column("accountId") == accountId)
+            .filter(Column("role") == MailboxRoleRecord.inbox.rawValue)
+            .fetchOne(db),
+            let mailboxId = inbox.id
+        else { return nil }
+        let uid = targetUID(uidNext: uidNext, latestUid: latestUid)
+        guard let trail = try MessageRelocationTrailRecord
+            .filter(Column("accountId") == accountId)
+            .filter(Column("sourceMailboxId") == mailboxId)
+            .filter(Column("sourceUid") == Int64(uid))
+            .order(Column("id").desc)
+            .fetchOne(db)
+        else { return nil }
+        return PushNotificationMessageIdentity(rowId: trail.messageRowId, headerMessageId: trail.headerMessageId)
     }
 
     private static func resolveInboxTarget(

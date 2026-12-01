@@ -117,5 +117,32 @@ extension DatabaseMigrator {
         registerMigration("v51") { db in
             try db.execute(sql: "UPDATE mailbox SET unseenNotFetchedCount = 0, lastUnseenSweepAt = NULL")
         }
+
+        // v52 (実機報告「アプリ内でアーカイブしたメールの通知をタップすると
+        // 『メールを読み込めませんでした』になる」、Gmail): `messageRelocationTrail`
+        // — `MessageRemoval.commit` が INBOX の行を別メールボックスへ移す/消す
+        // ときの**移動元 `(mailboxId, uid)`** の記録。push 通知は INBOX 内の UID
+        // でしかメールを指せず、移動後はその鍵が失われるため、
+        // `PushNotificationActionExecutor.resolveOpenTarget` がこの表から行 id /
+        // ヘッダ Message-ID を引いて追跡する。Notification Service Extension の
+        // 5 秒表示予算内に同期が終わらない (Gmail) と userInfo への刻印が間に
+        // 合わないので、Extension に依存しない恒久的な記録として持つ。
+        // 30 日より古い行は `MessageRemoval.commit` が同じトランザクションで掃除する。
+        registerMigration("v52") { db in
+            try db.create(table: "messageRelocationTrail") { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.column("accountId", .text).notNull()
+                t.column("sourceMailboxId", .integer).notNull()
+                t.column("sourceUid", .integer).notNull()
+                t.column("messageRowId", .integer)
+                t.column("headerMessageId", .text)
+                t.column("createdAt", .datetime).notNull()
+            }
+            try db.create(
+                index: "messageRelocationTrail_source",
+                on: "messageRelocationTrail",
+                columns: ["sourceMailboxId", "sourceUid"]
+            )
+        }
     }
 }
