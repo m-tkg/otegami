@@ -347,12 +347,32 @@ public enum MessageRemoval {
                 try FTSIndexer.delete(messageId: messageId, db: db)
                 try MessageRecord.deleteOne(db, key: messageId)
             }
+            try Self.recordRelocationTrail(of: message, mailbox: mailbox, accountId: accountId, db: db)
             removedMessages.append(message)
         }
         guard !removedMessages.isEmpty else { return nil }
         try ThreadAssigner.recomputeAggregates(threadId: threadId, db: db)
         let opQueueIds = try Int64.fetchAll(db, sql: "SELECT id FROM opQueue WHERE id > ? ORDER BY id", arguments: [beforeMaxOpId])
         return Snapshot(thread: thread, messages: removedMessages, opQueueIds: opQueueIds)
+    }
+
+    /// INBOX から出ていく行の移動元 `(mailboxId, uid)` を
+    /// `messageRelocationTrail` に残す (`MessageRelocationTrailRecord` 参照)。
+    /// push 通知は INBOX/UID でしかメールを指せないので INBOX 発の実 UID
+    /// (`uid > 0`、仮 UID のゴースト行は除く) だけが対象。同じトランザクション
+    /// で 30 日より古い記録も掃除する。undo で行が元の鍵に戻っても、INBOX 照合が
+    /// 先に当たるので記録は残してよい。
+    private static func recordRelocationTrail(
+        of message: MessageRecord, mailbox: MailboxRecord, accountId: String, db: Database
+    ) throws {
+        let cutoff = Date().addingTimeInterval(-MessageRelocationTrailRecord.retention)
+        try db.execute(sql: "DELETE FROM messageRelocationTrail WHERE createdAt < ?", arguments: [cutoff])
+        guard mailbox.role == .inbox, message.uid > 0 else { return }
+        var trail = MessageRelocationTrailRecord(
+            accountId: accountId, sourceMailboxId: message.mailboxId, sourceUid: message.uid,
+            messageRowId: message.id, headerMessageId: message.messageId
+        )
+        try trail.insert(db)
     }
 
     /// Task #120: the mailbox `kind` relocates a message into locally, or
