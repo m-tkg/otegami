@@ -513,12 +513,13 @@ extension AppEnvironment {
     /// ビュー側へ移したことでローディング表示と再試行が可能になった。
     /// 優先同期後も見つからない・資格情報が解決できない等はすべて `nil`。
     func resolvePushNotificationOpenTarget(
-        accountId: String, uidNext: Int, latestUid: Int64? = nil
+        accountId: String, uidNext: Int, latestUid: Int64? = nil, identity: PushNotificationMessageIdentity? = nil
     ) async -> PushNotificationOpenTarget? {
         guard let target = await PushNotificationActionExecutor.fetchAndResolveOpenTarget(
             accountId: accountId,
             uidNext: uidNext,
             latestUid: latestUid,
+            identity: identity,
             database: database,
             auth: { [weak self] account in
                 guard let self else { return nil }

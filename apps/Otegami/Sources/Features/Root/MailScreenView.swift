@@ -1,5 +1,6 @@
 import SwiftUI
 import OtegamiStore
+import SyncEngine
 
 /// iOS's sole always-visible screen (新画面構成 (1)): a plain title (「すべての
 /// 受信」等 — no longer tappable, see below) → `AccountFilterChipRow` (only
@@ -299,7 +300,10 @@ struct MailScreenView: View {
     /// どちらが先に走ってもどちらか一方で確実に消費される。
     private func applyPendingPushOpenTargetIfNeeded() {
         guard let request = PushNotificationOpenCoordinator.shared.consumePendingRequest() else { return }
-        pushOpenRoute = PushOpenRoute(accountId: request.accountId, uidNext: request.uidNext, latestUid: request.latestUid)
+        pushOpenRoute = PushOpenRoute(
+            accountId: request.accountId, uidNext: request.uidNext, latestUid: request.latestUid,
+            identity: request.identity
+        )
     }
 
     /// `PushNotificationOpenView`内の`ThreadEntryView`から届く
@@ -403,6 +407,7 @@ struct MailScreenView: View {
                     // 済み`phase`(`@State`)を持ち越さず作り直すため。
                     PushNotificationOpenView(
                         accountId: route.accountId, uidNext: route.uidNext, latestUid: route.latestUid,
+                        identity: route.identity,
                         onReply: onReply, onForward: onForward,
                         onSearchFromSender: { query in openSearch(presetQuery: query) },
                         onThreadRemoved: handlePushOpenThreadRemoved
@@ -463,6 +468,7 @@ struct MailScreenView: View {
                     // 閉じる (`handleSelectedRouteChanged`)。
                     PushNotificationOpenView(
                         accountId: pushOpenRoute.accountId, uidNext: pushOpenRoute.uidNext, latestUid: pushOpenRoute.latestUid,
+                        identity: pushOpenRoute.identity,
                         onReply: onReply, onForward: onForward,
                         onSearchFromSender: { query in openSearch(presetQuery: query) },
                         onThreadRemoved: handlePushOpenThreadRemoved
@@ -1250,6 +1256,8 @@ private struct PushOpenRoute: Hashable, Identifiable {
     /// `id`には含めない: 同じ通知は `accountId`/`uidNext` の組で一意であり、
     /// `latestUid` はそこから導かれる補助情報でしかないため。
     var latestUid: Int64?
+    /// `PushNotificationOpenRequest.identity` — アーカイブ済みメールの照合用。
+    var identity: PushNotificationMessageIdentity?
     var id: String { "\(accountId)#\(uidNext)" }
 }
 

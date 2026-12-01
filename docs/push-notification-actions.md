@@ -172,6 +172,17 @@ Notification）に装飾する機能。この節では「装飾がどう実現�
 
 ## 既知の制限
 
+- **アーカイブ済みメールの通知タップ**: 通知後にそのメールをアーカイブ
+  すると、行は INBOX から Archive/All Mail へ移る (または Gmail で INBOX
+  行が消える) ため、INBOX/UID 照合では開けなくなる。これを避けるため
+  Notification Service Extension が同期済みの行のローカル行 `id` と
+  ヘッダ `Message-ID` を通知の `userInfo` へ刻み
+  (`PushNotificationMessageIdentity`)、本体タップ時に
+  `resolveOpenTarget` が INBOX/UID で見つからない場合のフォールバックとして
+  使う。**この刻印が無い通知** (この修正以前に配信されたもの、Extension の
+  時間切れ等で同期優先経路に入れずレガシー読み取り専用経路で配信されたもの —
+  後者はヘッダ `Message-ID` のみ刻印) は、アーカイブ済みだと従来どおり
+  「メールを読み込めませんでした」になりうる。
 - **操作対象は「push が届いた時点での INBOX 最新1通」**:
   対象 UID の決定は
   `PushNotificationActionExecutor.targetUID(uidNext:latestUid:)` に集約されて

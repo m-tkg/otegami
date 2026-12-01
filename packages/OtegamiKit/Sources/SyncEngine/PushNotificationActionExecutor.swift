@@ -247,16 +247,20 @@ public enum PushNotificationActionExecutor {
     ///   `targetUID(uidNext:latestUid:)`の doc comment 参照 — これを渡さない
     ///   と、UIDNEXT が飛ぶサーバー (実機報告は Gmail) では存在しない UID を
     ///   探し続け、何度再試行しても `nil` になる。
+    /// - Parameter identity: 通知に刻まれたメールボックス非依存の識別子。
+    ///   アーカイブ済みメールの照合に使う (`resolveOpenTarget`参照)。ローカル
+    ///   照合なので、ネットワークを使う高速経路より先に自然と試される。
     public static func fetchAndResolveOpenTarget(
         accountId: String,
         uidNext: Int,
         latestUid: Int64? = nil,
+        identity: PushNotificationMessageIdentity? = nil,
         database: AppDatabase,
         auth: @Sendable (AccountRecord) async -> MailAuth?,
         sessionFactory: @escaping @Sendable (IMAPConfig) -> any IMAPSessionProtocol
     ) async -> (threadId: Int64, messageId: Int64)? {
         if let target = await resolveOpenTarget(
-            accountId: accountId, uidNext: uidNext, latestUid: latestUid, database: database
+            accountId: accountId, uidNext: uidNext, latestUid: latestUid, identity: identity, database: database
         ) {
             return target
         }
@@ -269,7 +273,7 @@ public enum PushNotificationActionExecutor {
             account: account, uidNext: uidNext, latestUid: latestUid, database: database,
             auth: resolvedAuth, sessionFactory: sessionFactory
         ), let target = await resolveOpenTarget(
-            accountId: accountId, uidNext: uidNext, latestUid: latestUid, database: database
+            accountId: accountId, uidNext: uidNext, latestUid: latestUid, identity: identity, database: database
         ) {
             return target
         }
@@ -280,7 +284,7 @@ public enum PushNotificationActionExecutor {
         )
 
         return await resolveOpenTarget(
-            accountId: accountId, uidNext: uidNext, latestUid: latestUid, database: database
+            accountId: accountId, uidNext: uidNext, latestUid: latestUid, identity: identity, database: database
         )
     }
 
@@ -353,11 +357,36 @@ public enum PushNotificationActionExecutor {
     /// `OpQueue`への enqueue もしない)。未同期の場合は `nil` — 呼び出し側は
     /// `fetchAndResolveOpenTarget`経由なら優先同期後に再試行、そうでなけ
     /// れば遷移を諦めて通常の起動画面 (統合受信トレイ) にフォールバックする。
+    ///
+    /// INBOX/UID で見つからず `identity` があれば、メールボックス非依存で探す
+    /// (実機報告「アーカイブ済みのメールを通知から開くと表示できない」):
+    /// アーカイブは同じ行 `id` のまま別メールボックスへ移す (uid は仮値)、
+    /// または Gmail で All Mail 側にコピーがあれば INBOX 行を消すため、
+    /// INBOX/UID 照合では見つからなくなる。(a) `rowId` — 同じアカウントの
+    /// メールボックスに属し threadId を持つ行ならそれ。(b) ヘッダ
+    /// `Message-ID` — アカウント内の任意のメールボックスから Archive →
+    /// All Mail → その他の順で優先。Trash/Junk に移った行も同じメールなので
+    /// 開いてよい。
     public static func resolveOpenTarget(
         accountId: String,
         uidNext: Int,
         latestUid: Int64? = nil,
+        identity: PushNotificationMessageIdentity? = nil,
         database: AppDatabase
+    ) async -> (threadId: Int64, messageId: Int64)? {
+        if let found = await resolveInboxTarget(
+            accountId: accountId, uidNext: uidNext, latestUid: latestUid, database: database
+        ) {
+            return found
+        }
+        guard let identity else { return nil }
+        return try? await database.dbWriter.read { db in
+            try resolveByIdentity(identity, accountId: accountId, db: db)
+        }
+    }
+
+    private static func resolveInboxTarget(
+        accountId: String, uidNext: Int, latestUid: Int64?, database: AppDatabase
     ) async -> (threadId: Int64, messageId: Int64)? {
         guard let mailbox = try? await MailboxRoleResolver.mailbox(role: .inbox, accountId: accountId, database: database),
               let mailboxId = mailbox.id
@@ -371,6 +400,42 @@ public enum PushNotificationActionExecutor {
             else { return nil }
             return (threadId, messageId)
         }
+    }
+
+    private static func resolveByIdentity(
+        _ identity: PushNotificationMessageIdentity, accountId: String, db: Database
+    ) throws -> (threadId: Int64, messageId: Int64)? {
+        if let rowId = identity.rowId,
+           let message = try MessageRecord.fetchOne(
+               db,
+               sql: """
+                   SELECT message.* FROM message
+                   JOIN mailbox ON mailbox.id = message.mailboxId
+                   WHERE message.id = ? AND mailbox.accountId = ?
+                   """,
+               arguments: [rowId, accountId]
+           ),
+           let threadId = message.threadId, let id = message.id {
+            return (threadId, id)
+        }
+        let header = identity.headerMessageId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !header.isEmpty,
+              let message = try MessageRecord.fetchOne(
+                  db,
+                  sql: """
+                      SELECT message.* FROM message
+                      JOIN mailbox ON mailbox.id = message.mailboxId
+                      WHERE mailbox.accountId = ?
+                        AND message.messageId = ?
+                        AND message.threadId IS NOT NULL
+                      ORDER BY CASE mailbox.role WHEN ? THEN 0 WHEN ? THEN 1 ELSE 2 END, message.id ASC
+                      LIMIT 1
+                      """,
+                  arguments: [accountId, header, MailboxRoleRecord.archive.rawValue, MailboxRoleRecord.all.rawValue]
+              ),
+              let threadId = message.threadId, let id = message.id
+        else { return nil }
+        return (threadId, id)
     }
 
     /// The local-DB half of `execute`, run inside a single write

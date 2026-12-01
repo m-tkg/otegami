@@ -1,4 +1,5 @@
 import SwiftUI
+import SyncEngine
 
 /// 通知の本体タップ専用の遷移先 — タップ直後にまずこの画面へ遷移し、対象
 /// メールの解決 (`AppEnvironment.resolvePushNotificationOpenTarget`:
@@ -20,6 +21,9 @@ struct PushNotificationOpenView: View {
     /// doc comment: これが無いと UIDNEXT が飛ぶサーバー (Gmail) で存在
     /// しない UID を探し続け、`.failed` から永久に抜けられない)。
     var latestUid: Int64?
+    /// 通知に刻まれたメールボックス非依存の識別子 — 通知後にアーカイブ
+    /// されたメールを開くためのフォールバック (`resolveOpenTarget`参照)。
+    var identity: PushNotificationMessageIdentity?
     var onReply: (Int64, Bool) -> Void = { _, _ in }
     var onForward: (Int64) -> Void = { _ in }
     var onSearchFromSender: ((String) -> Void)?
@@ -94,7 +98,7 @@ struct PushNotificationOpenView: View {
         if case .resolved = phase { return }
         phase = .loading
         if let target = await environment.resolvePushNotificationOpenTarget(
-            accountId: accountId, uidNext: uidNext, latestUid: latestUid
+            accountId: accountId, uidNext: uidNext, latestUid: latestUid, identity: identity
         ) {
             phase = .resolved(threadId: target.threadId, messageId: target.messageId)
         } else {
