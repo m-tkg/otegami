@@ -54,6 +54,7 @@ struct ThreadEntryView: View {
     var onForward: (Int64) -> Void = { _ in }
     var onSearchFromSender: ((String) -> Void)?
     var onThreadRemoved: ((Int64) -> Void)?
+    var removalUndoRelay: RemovalUndoRelay?
 
     var body: some View {
         ThreadDetailView(
@@ -61,7 +62,8 @@ struct ThreadEntryView: View {
             singleMessageId: preselectedMessageId,
             isFlatModeEntry: preselectedMessageId != nil,
             onReply: onReply, onForward: onForward,
-            onSearchFromSender: onSearchFromSender, onThreadRemoved: onThreadRemoved
+            onSearchFromSender: onSearchFromSender, onThreadRemoved: onThreadRemoved,
+            removalUndoRelay: removalUndoRelay
         )
     }
 }

@@ -201,6 +201,8 @@ struct RootView: View {
     /// doc comment (macOS's `detailColumn`/`contentColumn` equivalent of
     /// iOS's `MailScreenView`).
     @State private var currentThreadOrder: [Int64] = []
+    /// 詳細画面・⌘E のアーカイブ等を一覧の「元に戻す」トーストに載せる橋渡し (`RemovalUndoRelay`)。
+    @State private var removalUndoRelay = RemovalUndoRelay()
     @AppStorage(MessagePostActionSettingsStore.afterDeleteArchiveKey) private var postDeleteArchiveActionRaw = MessagePostActionSettingsStore.defaultAfterDeleteArchive.rawValue
     /// Task #184: mirrors `ThreadDetailView.isThreadArchived` — kept up to
     /// date by that view's own `onArchivedStateChanged` callback (`detailColumn`
@@ -706,7 +708,8 @@ struct RootView: View {
             // entries invoke these callbacks.
             onReply: { summary in replySummary(summary, replyAll: false) },
             onReplyAll: { summary in replySummary(summary, replyAll: true) },
-            onForward: { summary in forwardSummary(summary) }
+            onForward: { summary in forwardSummary(summary) },
+            removalUndoRelay: removalUndoRelay
         )
     }
 
@@ -753,7 +756,8 @@ struct RootView: View {
                     // あり、この `detailColumn` から直接書き換える手段が
                     // まだ無い。`nil` のときフッターツールバーは検索アイコン
                     // 自体を出さない。
-                    onThreadRemoved: handleThreadRemoved
+                    onThreadRemoved: handleThreadRemoved,
+                    removalUndoRelay: removalUndoRelay
                 )
             } else {
                 // Task #170: was the English literal "No Message Selected"
@@ -1061,29 +1065,32 @@ struct RootView: View {
         let targetMessageId = selectedMessageId
         Task {
             do {
-                let outcome: (removed: Bool, accountId: String)? = try await environment.database.dbWriter.write { db in
+                let outcome: (snapshot: MessageRemoval.Snapshot?, accountId: String, wasArchived: Bool)? = try await environment.database.dbWriter.write { db in
                     guard let thread = try ThreadRecord.fetchOne(db, key: selectedThreadId) else { return nil }
                     guard let summary = try ThreadDetailView.threadSummary(
                         threadId: selectedThreadId, singleMessageId: targetMessageId, accountId: thread.accountId, db: db
-                    ) else { return (false, thread.accountId) }
+                    ) else { return (nil, thread.accountId, false) }
                     // Task #184: `summary.isArchived` is already computed by
                     // `threadSummary` (`ThreadDetailView.isThreadArchived`'s
                     // doc comment covers the same OR-aggregate/per-message-
                     // guard reasoning this reuses) — no second query needed.
                     let kind: MessageRemoval.Kind = summary.isArchived ? .unarchive : .archive
-                    let removed = try MessageRemoval.commit(
+                    let snapshot = try MessageRemoval.commit(
                         kind, summary: summary, accountId: thread.accountId, db: db,
                         markSeenOnArchive: ArchiveActionSettingsStore.markAsReadOnArchive
-                    ) != nil
-                    return (removed, thread.accountId)
+                    )
+                    return (snapshot, thread.accountId, summary.isArchived)
                 }
-                guard let outcome, outcome.removed else { return }
+                guard let outcome, let snapshot = outcome.snapshot else { return }
+                let scheduledUndo = scheduleArchiveUndo(snapshot, threadId: selectedThreadId, isFlat: targetMessageId != nil, wasArchived: outcome.wasArchived, accountId: outcome.accountId)
                 if targetMessageId != nil {
                     self.selectedThreadId = nil
                     self.selectedMessageId = nil
                 } else {
                     handleThreadRemoved(selectedThreadId)
                 }
+                // 一覧の「元に戻す」窓に載せた場合、リプレイは一覧側が窓の満了時に行う。
+                guard !scheduledUndo else { return }
                 guard let account = environment.accounts.first(where: { $0.id == outcome.accountId }) else { return }
                 guard let auth = try? await environment.auth(for: account) else { return }
                 _ = try? await environment.syncCoordinator.replayOpQueue(for: account, auth: auth)
@@ -1093,6 +1100,16 @@ struct RootView: View {
                 // Best-effort, matching `deleteSelectedThread()`.
             }
         }
+    }
+
+    /// ⌘E で確定したアーカイブ/解除を `removalUndoRelay` 経由で一覧の
+    /// 「元に戻す」トーストに載せる。橋渡し先が無ければ `false`。
+    private func scheduleArchiveUndo(_ snapshot: MessageRemoval.Snapshot, threadId: Int64, isFlat: Bool, wasArchived: Bool, accountId: String) -> Bool {
+        guard let schedule = removalUndoRelay.schedule else { return false }
+        let noun = isFlat ? "メール" : "スレッド"
+        let message = wasArchived ? "\(noun)のアーカイブを解除しました" : "\(noun)をアーカイブしました"
+        schedule(snapshot, message, threadId, accountId)
+        return true
     }
 
     /// Task #165: ⇧⌘U — mirrors `MessageListView.toggleRead(_:)`'s own

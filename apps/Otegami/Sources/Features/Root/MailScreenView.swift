@@ -129,6 +129,9 @@ struct MailScreenView: View {
     /// guaranteed to paint on top of those buttons rather than being
     /// silently layered underneath them by the outer `.overlay` chain.
     @State private var pendingUndoPayload: MessageListView.UndoToastPayload?
+    /// 詳細画面のアーカイブ等を一覧の「元に戻す」トーストに載せる橋渡し
+    /// (`RemovalUndoRelay`)。
+    @State private var removalUndoRelay = RemovalUndoRelay()
     @AppStorage(MessagePostActionSettingsStore.afterDeleteArchiveKey) private var postDeleteArchiveActionRaw = MessagePostActionSettingsStore.defaultAfterDeleteArchive.rawValue
 
     /// フォルダ／設定メニュー (`FolderListSheet`) の表示状態 — Liquid Glass
@@ -396,7 +399,8 @@ struct MailScreenView: View {
                     ThreadEntryView(
                         threadId: route.threadId, preselectedMessageId: route.messageId, onReply: onReply, onForward: onForward,
                         onSearchFromSender: { query in openSearch(presetQuery: query) },
-                        onThreadRemoved: handleThreadRemoved
+                        onThreadRemoved: handleThreadRemoved,
+                        removalUndoRelay: removalUndoRelay
                     )
                 }
                 // 通知の本体タップ (`pushOpenRoute`) — `selectedRoute`とは別の
@@ -478,7 +482,8 @@ struct MailScreenView: View {
                     ThreadEntryView(
                         threadId: selectedRoute.threadId, preselectedMessageId: selectedRoute.messageId, onReply: onReply, onForward: onForward,
                         onSearchFromSender: { query in openSearch(presetQuery: query) },
-                        onThreadRemoved: handleThreadRemoved
+                        onThreadRemoved: handleThreadRemoved,
+                        removalUndoRelay: removalUndoRelay
                     )
                 } else {
                     ContentUnavailableView(
@@ -537,6 +542,7 @@ struct MailScreenView: View {
                     onSummariesChanged: { currentThreadOrder = $0 },
                     onUnreadCountChanged: { currentUnreadCount = $0 },
                     suppressInternalUndoToast: true,
+                    removalUndoRelay: removalUndoRelay,
                     onPendingUndoChanged: { pendingUndoPayload = $0 }
                 )
             }

@@ -16,11 +16,12 @@ import SyncEngine
 // read `ThreadQuery`/write through `OpQueue` the exact same way, the
 // same "can't drift in behavior even though the code isn't literally
 // shared" tradeoff `RootView.deleteSelectedThread()` (macOS ⌘⌫) already
-// makes for the identical reason. Unlike `MessageListView`'s swipe
-// actions, none of these show an undo toast here — this screen instead
-// pops back to the list (`dismiss()`) once the thread's messages are
-// gone, which is itself an obvious, immediate confirmation the action
-// happened.
+// makes for the identical reason. 「元に戻す」トーストだけは自前で持たず、
+// `removalUndoRelay` (`RemovalUndoRelay`) 経由で一覧側の `scheduleUndo` に
+// 載せる: archive/junk/delete で確定したスナップショットを渡し、
+// 一覧 (iPhone は pop 後の一覧、iPad/macOS は一覧+詳細の並び) が同じ
+// トースト・5 秒窓・opQueue リプレイ遅延を担う。橋渡し先が無い文脈
+// (通知タップ・検索結果など) ではトーストなしで即時リプレイする。
 
 extension ThreadDetailView {
     func toggleMute() {
@@ -147,16 +148,16 @@ extension ThreadDetailView {
     private func commitRemoval(_ kind: MessageRemoval.Kind) async {
         guard let accountId else { return }
         do {
-            let removed = try await environment.database.dbWriter.write { db -> Bool in
+            let snapshot = try await environment.database.dbWriter.write { db -> MessageRemoval.Snapshot? in
                 guard let summary = try Self.threadSummary(threadId: threadId, singleMessageId: singleMessageId, accountId: accountId, db: db) else {
-                    return false
+                    return nil
                 }
                 return try MessageRemoval.commit(
                     kind, summary: summary, accountId: accountId, db: db,
                     markSeenOnArchive: ArchiveActionSettingsStore.markAsReadOnArchive
-                ) != nil
+                )
             }
-            guard removed else {
+            guard let snapshot else {
                 // 実機報告「iCloud のメールをアーカイブしたのに受信箱に残る」
                 // の根本原因: Archive メールボックスの差分同期が
                 // vanished-UID 検知 (サーバー側で消えたメッセージをローカル
@@ -225,8 +226,13 @@ extension ThreadDetailView {
             // 残る。Task #127: この順序 (`notifyThreadRemoved()` →
             // `replaySoon()`) は archive/junk/delete の3操作全てで共有する
             // このヘルパー1箇所にしか存在しないので、以後崩れようがない。
+            let deferredToUndo = scheduleRemovalUndo(snapshot, kind: kind, accountId: accountId)
             notifyThreadRemoved()
-            await replaySoon()
+            // 一覧の「元に戻す」窓に載せた場合、リプレイは窓の満了/
+            // トーストの消去/バックグラウンド遷移のときに一覧側が行う。
+            if !deferredToUndo {
+                await replaySoon()
+            }
         } catch is MessageRemoval.ArchiveGuardError {
             // Task #163: pinned — refused by `MessageRemoval.commit` itself
             // (the shared guard every archive path routes through), so
@@ -238,6 +244,26 @@ extension ThreadDetailView {
             // として無音で握りつぶしていたが、無音失敗そのものが今回の
             // 調査対象なので、原因特定までの間だけ画面に出す。
             showActionNotice("[DEBUG] commitRemoval error: \(error)")
+        }
+    }
+
+    /// 確定済みの削除系操作を `removalUndoRelay` 経由で一覧の「元に戻す」
+    /// トーストに載せる。橋渡し先が無ければ `false` (呼び出し側が即時
+    /// リプレイする)。
+    private func scheduleRemovalUndo(_ snapshot: MessageRemoval.Snapshot, kind: MessageRemoval.Kind, accountId: String) -> Bool {
+        guard let schedule = removalUndoRelay?.schedule else { return false }
+        schedule(snapshot, removalUndoMessage(for: kind), threadId, accountId)
+        return true
+    }
+
+    private func removalUndoMessage(for kind: MessageRemoval.Kind) -> String {
+        let noun = singleMessageId != nil ? "メール" : "スレッド"
+        switch kind {
+        case .archive: return "\(noun)をアーカイブしました"
+        case .unarchive: return "\(noun)のアーカイブを解除しました"
+        case .junk: return "\(noun)を迷惑メールにしました"
+        case .unjunk: return "\(noun)の迷惑メール指定を解除しました"
+        case .delete: return "\(noun)を削除しました"
         }
     }
 
