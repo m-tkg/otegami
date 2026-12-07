@@ -36,7 +36,7 @@ extension MessageListView {
     func scheduleUndo(threadIds: Set<Int64>, message: String, accountIds: Set<String>, undo: (() async -> Void)?) {
         pendingUndoTask?.cancel()
         if let previous = pendingUndo {
-            Task { await replayOpQueueSoon(accountIds: previous.accountIds) }
+            replayOpQueueInGrace(accountIds: previous.accountIds)
         }
         pendingUndo = PendingUndo(threadIds: threadIds, message: message, accountIds: accountIds, undo: undo)
         notifyPendingUndoChanged()
@@ -71,7 +71,7 @@ extension MessageListView {
         pendingUndoTask?.cancel()
         self.pendingUndo = nil
         notifyPendingUndoChanged()
-        Task { await replayOpQueueSoon(accountIds: pendingUndo.accountIds) }
+        replayOpQueueInGrace(accountIds: pendingUndo.accountIds)
     }
 
     private func undoPending() {

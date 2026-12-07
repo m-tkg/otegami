@@ -369,7 +369,7 @@ struct AccountDigestView: View {
     private func scheduleUndo(accountId: String, message: String, undo: (() async -> Void)?) {
         pendingUndoTask?.cancel()
         if let previous = pendingUndo {
-            Task { await replayOpQueueSoon(accountId: previous.accountId) }
+            replayOpQueueInGrace(accountId: previous.accountId)
         }
         let pending = PendingUndo(accountId: accountId, message: message, undo: undo)
         pendingUndo = pending
@@ -390,7 +390,7 @@ struct AccountDigestView: View {
         pendingUndoTask?.cancel()
         pendingUndo = nil
         onPendingUndoChanged(nil)
-        Task { await replayOpQueueSoon(accountId: pending.accountId) }
+        replayOpQueueInGrace(accountId: pending.accountId)
     }
 
     private func undoPending() {
@@ -417,6 +417,18 @@ struct AccountDigestView: View {
     }
 
     private func replayOpQueueSoon(accountId: String) async {
+        await BackgroundGrace.run(name: "otegami.replayOpQueue") {
+            await replayOpQueueNow(accountId: accountId)
+        }
+    }
+
+    private func replayOpQueueInGrace(accountId: String) {
+        BackgroundGrace.launch(name: "otegami.replayOpQueue") { [self] in
+            await replayOpQueueNow(accountId: accountId)
+        }
+    }
+
+    private func replayOpQueueNow(accountId: String) async {
         guard let account = environment.accounts.first(where: { $0.id == accountId }) else { return }
         guard let auth = try? await environment.auth(for: account) else { return }
         _ = try? await environment.syncCoordinator.replayOpQueue(for: account, auth: auth)
