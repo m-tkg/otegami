@@ -105,4 +105,15 @@ extension MessageListView {
     func showArchiveBlockedByPinNotice() {
         scheduleUndo(threadIds: [], message: "ピン留め中のためアーカイブできません", accountIds: [], undo: nil)
     }
+
+    /// `RemovalUndoRelay` の受け口を登録する — 詳細画面で確定した
+    /// アーカイブ/迷惑メール/削除を、一覧のスワイプと同じ `scheduleUndo`
+    /// (トースト・5 秒窓・リプレイ遅延) に流す。
+    func registerRemovalUndoRelay() {
+        removalUndoRelay?.schedule = { snapshot, message, threadId, accountId in
+            scheduleUndo(threadIds: [threadId], message: message, accountIds: [accountId]) {
+                await undoRemoval(snapshot)
+            }
+        }
+    }
 }

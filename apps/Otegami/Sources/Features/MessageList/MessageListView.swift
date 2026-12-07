@@ -151,6 +151,9 @@ struct MessageListView: View {
     /// 出し元はこのパラメータもコールバックも渡さず既定値のままなので、
     /// 挙動は変わらない (内部描画のまま)。
     var suppressInternalUndoToast = false
+    /// 詳細画面の操作を同じ「元に戻す」トーストに載せる橋渡し
+    /// (`RemovalUndoRelay`)。`nil` なら登録しない。
+    var removalUndoRelay: RemovalUndoRelay?
     /// See `suppressInternalUndoToast`'s doc comment — fires with the
     /// current `pendingUndo` (`nil` when there is none) every time it
     /// changes, regardless of `suppressInternalUndoToast`'s value (cheap,
@@ -974,6 +977,7 @@ struct MessageListView: View {
                 }
             }
         }
+        .onAppear(perform: registerRemovalUndoRelay)
         .overlay(alignment: .bottom) {
             // Task #108: `suppressInternalUndoToast`(`MailScreenView`が
             // 渡す)のときはここで描画せず、`onPendingUndoChanged`経由で

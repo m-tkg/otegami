@@ -122,6 +122,10 @@ struct ThreadDetailView: View {
     /// result (a separate, less central browsing order this batch didn't
     /// extend the setting to).
     var onThreadRemoved: ((Int64) -> Void)?
+    /// アーカイブ/迷惑メール/削除を一覧と同じ「元に戻す」トーストに載せる
+    /// 橋渡し (`RemovalUndoRelay`)。`nil` または未登録なら、トーストなしで
+    /// 即時リプレイする従来の動作。
+    var removalUndoRelay: RemovalUndoRelay?
 
     @State var accountId: String?
     @State var messages: [MessageRecord] = []
