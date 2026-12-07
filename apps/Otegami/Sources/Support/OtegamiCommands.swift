@@ -111,12 +111,16 @@ struct OtegamiCommands: Commands {
             // Spark 等、複数のネイティブ Mac メールクライアントが実際に
             // 使っているアーカイブの組み合わせ)に変更 — 実クリック検証で
             // 通常のテキスト入力に副作用が無いことを確認済み。
+            // その後ユーザー指示で ⌘E → ⌘B に変更。⌘B は一般に「太字」だが、
+            // 作成画面は別ウィンドウ (`WindowGroup(id: "composer")`) で
+            // `archiveAction` が nil → この項目は disabled になり、太字の
+            // キー入力を横取りしない。
             // Task #184: mirrors the row/message context menus' and the iOS
             // footer toolbar's own state-dependent swap — `archiveAction`
             // itself stays a single callback either way (`archiveSelectedThread()`
             // is what actually decides `.archive` vs. `.unarchive`).
             Button(isSelectedThreadArchived == true ? "アーカイブ解除" : "アーカイブ") { archiveAction?() }
-                .keyboardShortcut("e", modifiers: .command)
+                .keyboardShortcut("b", modifiers: .command)
                 .disabled(archiveAction == nil)
             Button("既読/未読を切り替え") { toggleReadAction?() }
                 .keyboardShortcut("u", modifiers: [.command, .shift])

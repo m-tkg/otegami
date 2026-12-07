@@ -201,14 +201,14 @@ struct RootView: View {
     /// doc comment (macOS's `detailColumn`/`contentColumn` equivalent of
     /// iOS's `MailScreenView`).
     @State private var currentThreadOrder: [Int64] = []
-    /// 詳細画面・⌘E のアーカイブ等を一覧の「元に戻す」トーストに載せる橋渡し (`RemovalUndoRelay`)。
+    /// 詳細画面・⌘B のアーカイブ等を一覧の「元に戻す」トーストに載せる橋渡し (`RemovalUndoRelay`)。
     @State private var removalUndoRelay = RemovalUndoRelay()
     @AppStorage(MessagePostActionSettingsStore.afterDeleteArchiveKey) private var postDeleteArchiveActionRaw = MessagePostActionSettingsStore.defaultAfterDeleteArchive.rawValue
     /// Task #184: mirrors `ThreadDetailView.isThreadArchived` — kept up to
     /// date by that view's own `onArchivedStateChanged` callback (`detailColumn`
     /// below) rather than a second, independent query here, so this can
     /// never disagree with what the detail screen's own footer toolbar is
-    /// showing for the same thread. Published to `OtegamiCommands`'s ⌘E menu
+    /// showing for the same thread. Published to `OtegamiCommands`'s ⌘B menu
     /// item via `.focusedSceneValue(\.isSelectedThreadArchived, ...)`
     /// (`navigationViewWithFocusedValues`) only while `selectedThreadId !=
     /// nil` — a stale `true` left over from a previously viewed thread is
@@ -743,7 +743,7 @@ struct RootView: View {
                         presentComposer(.reply(originalMessageId: messageId, replyAll: replyAll))
                     },
                     onForward: { messageId in presentComposer(.forward(originalMessageId: messageId)) },
-                    // Task #184: keeps `isSelectedThreadArchived` (→ ⌘E's menu
+                    // Task #184: keeps `isSelectedThreadArchived` (→ ⌘B's menu
                     // label) in sync with this same thread's own live-tracked
                     // archived state, instead of a second independent query —
                     // see that property's doc comment.
@@ -1047,7 +1047,7 @@ struct RootView: View {
         }
     }
 
-    /// Task #165 (macOS 操作体系再設計): ⌘E — routes through the same shared
+    /// Task #165 (macOS 操作体系再設計): ⌘B — routes through the same shared
     /// `MessageRemoval.commit` layer `deleteSelectedThread()`/`ThreadDetailView
     /// .commitRemoval(_:)`/`MessageListView.archiveThread(_:)` all use, so
     /// this menu command gets the same Task #120 pending-relocation and
@@ -1102,7 +1102,7 @@ struct RootView: View {
         }
     }
 
-    /// ⌘E で確定したアーカイブ/解除を `removalUndoRelay` 経由で一覧の
+    /// ⌘B で確定したアーカイブ/解除を `removalUndoRelay` 経由で一覧の
     /// 「元に戻す」トーストに載せる。橋渡し先が無ければ `false`。
     private func scheduleArchiveUndo(_ snapshot: MessageRemoval.Snapshot, threadId: Int64, isFlat: Bool, wasArchived: Bool, accountId: String) -> Bool {
         guard let schedule = removalUndoRelay.schedule else { return false }
