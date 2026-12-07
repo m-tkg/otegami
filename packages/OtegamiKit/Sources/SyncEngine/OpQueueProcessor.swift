@@ -446,13 +446,9 @@ public actor OpQueueProcessor {
         let dueOps = Array(allDueOps.prefix(replayBatchLimit))
         let hasMoreDue = allDueOps.count > dueOps.count
 
+        Self.replayLogger.notice("replayPass start accountId=\(account.id, privacy: .private) dueOps=\(allDueOps.count, privacy: .public) batch=\(dueOps.count, privacy: .public)")
         let session = sessionFactory(account.imapConfig)
-        try await Self.withTimeout(
-            seconds: connectTimeout,
-            timeoutError: MailTransportError.connectionFailed(underlyingDescription: "IMAP接続がタイムアウトしました(\(Int(self.connectTimeout))秒)")
-        ) {
-            try await session.connect(auth: auth)
-        }
+        try await connectForReplay(session: session, auth: auth, accountId: account.id)
         defer {
             let session = session
             Task { await session.disconnect() }
@@ -504,6 +500,47 @@ public actor OpQueueProcessor {
         }
         Self.opReflectLogger.notice("replay completed accountId=\(account.id, privacy: .private) succeeded=\(result.succeeded) discardedStale=\(result.discardedStale) retrying=\(result.retrying) permanentlyFailed=\(result.permanentlyFailed) affectedMailboxCount=\(result.affectedMailboxIds.count)")
         return ReplayPassOutcome(result: result, hasMoreDue: hasMoreDue)
+    }
+
+    private static let replayLogger = Logger(subsystem: "com.mtkg.otegami", category: "OpQueueReplay")
+
+    /// `replayPass` の接続フェーズ (タイムアウト付き)。診断ログのみ追加で、
+    /// 挙動は従来のインライン実装と同一。タイムアウトで放棄された接続タスク
+    /// は止められず、その `session` は (接続が後から成功しても) 明示的に
+    /// `disconnect()` されない — `defer` の登録が接続の後ろにあるため。
+    private func connectForReplay(session: any IMAPSessionProtocol, auth: MailAuth, accountId: String) async throws {
+        let startedAt = Date()
+        let timeout = connectTimeout
+        Self.replayLogger.notice("replayPass connect start accountId=\(accountId, privacy: .private) timeout=\(Int(timeout), privacy: .public)s")
+        let handoff = ReplayConnectHandoff()
+        do {
+            try await Self.withTimeout(
+                seconds: timeout,
+                timeoutError: MailTransportError.connectionFailed(underlyingDescription: "IMAP接続がタイムアウトしました(\(Int(self.connectTimeout))秒)")
+            ) {
+                try await session.connect(auth: auth)
+                // タイムアウト後に遅れて成功した接続は、誰も disconnect しない
+                // まま残る — `PooledIMAPSession` ならアカウント別の接続枠を
+                // 握り続け、4 回で枠が尽きて以後の接続がすべて 30 秒の空き
+                // 待ちタイムアウトになる (実機: 再起動するまで同期・送信が
+                // 止まった)。置き去りが確定していたらここで自分で閉じる。
+                if await !handoff.connectSucceeded() {
+                    await session.disconnect()
+                }
+            }
+        } catch {
+            if await handoff.abandon() {
+                // 接続成功と置き去りの判定がほぼ同時だった場合。
+                Task { await session.disconnect() }
+            }
+            let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+            let kind = error is CancellationError ? "cancellation" : String(describing: type(of: error))
+            Self.replayLogger.notice("replayPass connect failed accountId=\(accountId, privacy: .private) elapsed=\(ms, privacy: .public)ms errorType=\(kind, privacy: .public) timedOut=\(Double(ms) >= timeout * 1000, privacy: .public) — a timed-out connect is disconnected when it eventually finishes")
+            throw error
+        }
+        let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+        let info = await session.diagnostics()?.logDescription ?? IMAPSessionDiagnostics.unknownLogDescription
+        Self.replayLogger.notice("replayPass connect ok accountId=\(accountId, privacy: .private) \(info, privacy: .public) elapsed=\(ms, privacy: .public)ms")
     }
 
     /// Races `operation` against `seconds` and returns whichever finishes
@@ -1021,5 +1058,26 @@ private actor ReplayRaceBox<T: Sendable> {
         settled = result
         continuation?.resume(with: result)
         continuation = nil
+    }
+}
+
+/// `OpQueueProcessor.connectForReplay` のタイムアウト競争で、「接続が成功
+/// した」と「呼び出し側が諦めた」のどちらが先かを 1 か所で決める。
+/// どちらの順でも、置き去りになった接続はちょうど 1 回だけ切断される。
+private actor ReplayConnectHandoff {
+    private var abandoned = false
+    private var connected = false
+
+    /// 接続成功時に呼ぶ。すでに諦められていれば `false` (呼び出し側が切断する)。
+    func connectSucceeded() -> Bool {
+        guard !abandoned else { return false }
+        connected = true
+        return true
+    }
+
+    /// 呼び出し側が諦めたときに呼ぶ。すでに接続済みなら `true` (呼び出し側が切断する)。
+    func abandon() -> Bool {
+        abandoned = true
+        return connected
     }
 }

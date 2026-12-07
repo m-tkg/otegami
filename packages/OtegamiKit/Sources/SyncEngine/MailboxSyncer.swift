@@ -312,8 +312,9 @@ public actor MailboxSyncer {
         // real-device Console pull needs to confirm — this can't be
         // answered from the dev mailstack alone (Dovecot there advertises
         // CONDSTORE).
+        let sessionInfo = await session.diagnostics()?.logDescription ?? IMAPSessionDiagnostics.unknownLogDescription
         Self.logger.notice(
-            "flagSync: \(mailboxPath, privacy: .public) condstore=\(capabilities.contains(.condstore), privacy: .public)"
+            "flagSync: \(mailboxPath, privacy: .public) condstore=\(capabilities.contains(.condstore), privacy: .public) serverModSeq=\(status.highestModSeq, privacy: .public) storedModSeq=\(mailboxRecord.highestModSeq, privacy: .public) messageCount=\(status.messageCount, privacy: .public) \(sessionInfo, privacy: .public)"
         )
         if capabilities.contains(.condstore), mailboxRecord.highestModSeq > 0, status.highestModSeq > 0 {
             var vanishedAlreadyHandled = false
@@ -1124,8 +1125,9 @@ public actor MailboxSyncer {
 
         let deletedUIDs = Set(localUIDs).subtracting(serverUIDs.map(Int64.init))
         let deletedCount = try await deleteMessages(mailboxId: mailboxId, uids: deletedUIDs)
+        let info = await session.diagnostics()?.logDescription ?? IMAPSessionDiagnostics.unknownLogDescription
         Self.logger.notice(
-            "reconcile: \(mailboxPath, privacy: .public) serverUIDs=\(serverUIDs.count, privacy: .public) localUIDs=\(localUIDs.count, privacy: .public) deleted=\(deletedCount, privacy: .public)"
+            "reconcile: \(mailboxPath, privacy: .public) serverUIDs=\(serverUIDs.count, privacy: .public) localUIDs=\(localUIDs.count, privacy: .public) deleted=\(deletedCount, privacy: .public) messageCount=\(status.messageCount, privacy: .public) highestModSeq=\(status.highestModSeq, privacy: .public) \(info, privacy: .public)"
         )
         return deletedCount
     }

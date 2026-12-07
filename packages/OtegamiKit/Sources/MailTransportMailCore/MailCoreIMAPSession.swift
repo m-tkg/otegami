@@ -82,6 +82,47 @@ public actor MailCoreIMAPSession: IMAPSessionProtocol {
         Int((Date().timeIntervalSince(startedAt) * 1000).rounded())
     }
 
+    /// 診断ログ用の連番 (プロセス内でインスタンスごとに一意)。
+    private static let sidCounter = OSAllocatedUnfairLock(initialState: 0)
+
+    /// 診断ログ用のセッション ID。`sid=` として各ログに載る。
+    public nonisolated let sid: Int = MailCoreIMAPSession.sidCounter.withLock { value in
+        value += 1
+        return value
+    }
+
+    /// `connect(auth:)` 成功時刻 (セッション年齢の算出用、診断専用)。
+    private var connectedAt: Date?
+
+    /// 接続成功からの経過秒 (未接続なら nil)。
+    private func ageSeconds() -> Int? {
+        connectedAt.map { Int(Date().timeIntervalSince($0)) }
+    }
+
+    /// ログ用の `age=12s` 断片。
+    private func ageLogValue() -> String {
+        ageSeconds().map { "\($0)s" } ?? "-"
+    }
+
+    public func diagnostics() async -> IMAPSessionDiagnostics? {
+        IMAPSessionDiagnostics(sid: sid, ageSeconds: ageSeconds())
+    }
+
+    /// 失敗ログ用の無害化した記述。ケース名 + MailCore のドメイン/コード
+    /// のみで、`localizedDescription` (ホスト名やアドレスを含みうる) は
+    /// 載せない。
+    private static func sanitizedErrorSummary(_ error: Error) -> String {
+        if error is CancellationError { return "cancellation" }
+        let nsError = error as NSError
+        let kind: String
+        if let mapped = error as? MailTransportError {
+            kind = String(describing: mapped).prefix { $0 != "(" }.description
+        } else {
+            kind = "other"
+        }
+        return "\(kind) domain=\(nsError.domain) code=\(nsError.code)"
+    }
+
     public init(config: IMAPConfig) {
         let session = MCOIMAPSession()
         session.hostname = config.host
@@ -171,20 +212,46 @@ public actor MailCoreIMAPSession: IMAPSessionProtocol {
         // connect must still allow a subsequent `disconnect()` through.
         connectAttempted = true
         Self.apply(auth, to: session)
+        let authKind = Self.authKindName(auth)
+        Self.logger.notice(
+            "connect: start sid=\(self.sid, privacy: .public) auth=\(authKind, privacy: .public)"
+        )
+        let checkStartedAt = Date()
         do {
-            try await runVoid(session.checkAccountOperation())
+            try await runVoid(session.checkAccountOperation(), phase: "checkAccount")
         } catch {
-            Self.logger.notice(
-                "connect: failed elapsed=\(Self.elapsedMs(since: startedAt), privacy: .public)ms"
-            )
+            logConnectFailure(error, phase: "checkAccount", startedAt: startedAt)
             throw error
         }
+        let checkMs = Self.elapsedMs(since: checkStartedAt)
         connected = true
-        cachedCapabilities = try await fetchCapabilities()
+        let capStartedAt = Date()
+        do {
+            cachedCapabilities = try await fetchCapabilities()
+        } catch {
+            logConnectFailure(error, phase: "capability", startedAt: startedAt)
+            throw error
+        }
+        connectedAt = Date()
         gmailExtensionsSupported = cachedCapabilities.contains(.gmailExtensions)
         let capabilityCount = cachedCapabilities.count
         Self.logger.notice(
-            "connect: succeeded capabilities=\(capabilityCount, privacy: .public) elapsed=\(Self.elapsedMs(since: startedAt), privacy: .public)ms"
+            "connect: succeeded sid=\(self.sid, privacy: .public) capabilities=\(capabilityCount, privacy: .public) checkAccount=\(checkMs, privacy: .public)ms capability=\(Self.elapsedMs(since: capStartedAt), privacy: .public)ms elapsed=\(Self.elapsedMs(since: startedAt), privacy: .public)ms"
+        )
+    }
+
+    private static func authKindName(_ auth: MailAuth) -> String {
+        switch auth {
+        case .password: "password"
+        case .xoauth2: "oauth"
+        }
+    }
+
+    private func logConnectFailure(_ error: Error, phase: String, startedAt: Date) {
+        let summary = Self.sanitizedErrorSummary(error)
+        let cancelled = error is CancellationError
+        Self.logger.notice(
+            "connect: failed sid=\(self.sid, privacy: .public) phase=\(phase, privacy: .public) cancelled=\(cancelled, privacy: .public) error=\(summary, privacy: .public) elapsed=\(Self.elapsedMs(since: startedAt), privacy: .public)ms"
         )
     }
 
@@ -269,16 +336,25 @@ public actor MailCoreIMAPSession: IMAPSessionProtocol {
     /// depends on.
     private func runCancellable<T: Sendable>(
         _ operation: MCOOperation,
+        phase: String? = nil,
         start: @escaping (@escaping @Sendable (Result<T, Error>) -> Void) -> Void
     ) async throws -> T {
         let operationBox = OperationBox(operation)
         let continuationBox = ContinuationBox<T>()
         let startBox = StartBox(start)
         let queue = dispatchQueue
+        let enqueuedAt = Date()
+        let sid = self.sid
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
                 continuationBox.attach(continuation)
                 queue.async {
+                    if let phase {
+                        let waitMs = Self.elapsedMs(since: enqueuedAt)
+                        Self.logger.notice(
+                            "op: start sid=\(sid, privacy: .public) phase=\(phase, privacy: .public) queueWait=\(waitMs, privacy: .public)ms"
+                        )
+                    }
                     startBox.start { result in continuationBox.finish(result) }
                 }
             }
@@ -298,8 +374,8 @@ public actor MailCoreIMAPSession: IMAPSessionProtocol {
     /// cross an isolation boundary — only the `Void`/`Error` result of
     /// `continuation.resume` does, once the operation's completion block
     /// fires on MailCore2's own thread.
-    private func runVoid(_ operation: MCOIMAPOperation) async throws {
-        let _: Void = try await runCancellable(operation) { (finish: @escaping @Sendable (Result<Void, Error>) -> Void) in
+    private func runVoid(_ operation: MCOIMAPOperation, phase: String? = nil) async throws {
+        let _: Void = try await runCancellable(operation, phase: phase) { (finish: @escaping @Sendable (Result<Void, Error>) -> Void) in
             operation.start { error in
                 if let error {
                     finish(.failure(Self.mapError(error)))
@@ -362,12 +438,14 @@ public actor MailCoreIMAPSession: IMAPSessionProtocol {
         // method's doc comment — so this one log site covers both; the
         // message says "select/status" rather than picking one name.
         let startedAt = Date()
+        let sid = self.sid
+        let age = ageLogValue()
         let operation = session.folderInfoOperation(folder: mailboxPath)
         return try await runCancellable(operation) { finish in
             operation.start { error, info in
                 if let error {
                     Self.logger.notice(
-                        "select/status: \(mailboxPath, privacy: .public) failed elapsed=\(Self.elapsedMs(since: startedAt), privacy: .public)ms"
+                        "select/status: \(mailboxPath, privacy: .public) failed sid=\(sid, privacy: .public) age=\(age, privacy: .public) elapsed=\(Self.elapsedMs(since: startedAt), privacy: .public)ms"
                     )
                     finish(.failure(Self.mapError(error, mailboxPath: mailboxPath)))
                     return
@@ -380,7 +458,7 @@ public actor MailCoreIMAPSession: IMAPSessionProtocol {
                 }
                 let status = Self.mailboxStatus(from: info)
                 Self.logger.notice(
-                    "select/status: \(mailboxPath, privacy: .public) messageCount=\(status.messageCount, privacy: .public) uidNext=\(status.uidNext, privacy: .public) elapsed=\(Self.elapsedMs(since: startedAt), privacy: .public)ms"
+                    "select/status: \(mailboxPath, privacy: .public) sid=\(sid, privacy: .public) age=\(age, privacy: .public) messageCount=\(status.messageCount, privacy: .public) uidNext=\(status.uidNext, privacy: .public) highestModSeq=\(status.highestModSeq, privacy: .public) elapsed=\(Self.elapsedMs(since: startedAt), privacy: .public)ms"
                 )
                 finish(.success(status))
             }
@@ -396,6 +474,7 @@ public actor MailCoreIMAPSession: IMAPSessionProtocol {
         // stall on one oversized command or force everything into memory
         // as a single server round trip.
         let startedAt = Date()
+        let sid = self.sid
         let chunks = Self.chunk(uids, size: max(1, batchSize))
         var result: [FetchedEnvelope] = []
         for chunk in chunks {
@@ -410,7 +489,7 @@ public actor MailCoreIMAPSession: IMAPSessionProtocol {
             result.append(contentsOf: batch)
         }
         Self.logger.notice(
-            "fetchEnvelopes: \(mailboxPath, privacy: .public) uids=\(uids.lowerBound, privacy: .public)-\(uids.upperBound.map(String.init) ?? "*", privacy: .public) chunks=\(chunks.count, privacy: .public) fetched=\(result.count, privacy: .public) elapsed=\(Self.elapsedMs(since: startedAt), privacy: .public)ms"
+            "sid=\(sid, privacy: .public) fetchEnvelopes: \(mailboxPath, privacy: .public) uids=\(uids.lowerBound, privacy: .public)-\(uids.upperBound.map(String.init) ?? "*", privacy: .public) chunks=\(chunks.count, privacy: .public) fetched=\(result.count, privacy: .public) elapsed=\(Self.elapsedMs(since: startedAt), privacy: .public)ms"
         )
         return result
     }
@@ -430,9 +509,10 @@ public actor MailCoreIMAPSession: IMAPSessionProtocol {
     public func fetchEnvelopes(mailboxPath: String, uids: UIDSet) async throws -> [FetchedEnvelope] {
         guard !uids.uids.isEmpty else { return [] }
         let startedAt = Date()
+        let sid = self.sid
         let result = try await fetchEnvelopesBatch(mailboxPath: mailboxPath, indexSet: Self.indexSet(for: uids))
         Self.logger.notice(
-            "fetchEnvelopes: \(mailboxPath, privacy: .public) uids=\(uids.uids.count, privacy: .public) (set) fetched=\(result.count, privacy: .public) elapsed=\(Self.elapsedMs(since: startedAt), privacy: .public)ms"
+            "sid=\(sid, privacy: .public) fetchEnvelopes: \(mailboxPath, privacy: .public) uids=\(uids.uids.count, privacy: .public) (set) fetched=\(result.count, privacy: .public) elapsed=\(Self.elapsedMs(since: startedAt), privacy: .public)ms"
         )
         return result
     }
@@ -548,13 +628,14 @@ public actor MailCoreIMAPSession: IMAPSessionProtocol {
 
     private func fetchFlagsBatch(mailboxPath: String, indexSet: MCOIndexSet) async throws -> [UInt32: MessageFlags] {
         let startedAt = Date()
+        let sid = self.sid
         let requested = indexSet.count()
         let operation = session.fetchMessagesByUid(folder: mailboxPath, kind: .flags, uids: indexSet)
         return try await runCancellable(operation) { finish in
             operation.start { error, messages, _ in
                 if let error {
                     Self.logger.notice(
-                        "fetchFlags: \(mailboxPath, privacy: .public) requested=\(requested, privacy: .public) failed elapsed=\(Self.elapsedMs(since: startedAt), privacy: .public)ms"
+                        "sid=\(sid, privacy: .public) fetchFlags: \(mailboxPath, privacy: .public) requested=\(requested, privacy: .public) failed elapsed=\(Self.elapsedMs(since: startedAt), privacy: .public)ms"
                     )
                     finish(.failure(Self.mapError(error, mailboxPath: mailboxPath)))
                     return
@@ -564,7 +645,7 @@ public actor MailCoreIMAPSession: IMAPSessionProtocol {
                     result[message.uid] = Self.messageFlags(from: message.flags)
                 }
                 Self.logger.notice(
-                    "fetchFlags: \(mailboxPath, privacy: .public) requested=\(requested, privacy: .public) fetched=\(result.count, privacy: .public) elapsed=\(Self.elapsedMs(since: startedAt), privacy: .public)ms"
+                    "sid=\(sid, privacy: .public) fetchFlags: \(mailboxPath, privacy: .public) requested=\(requested, privacy: .public) fetched=\(result.count, privacy: .public) elapsed=\(Self.elapsedMs(since: startedAt), privacy: .public)ms"
                 )
                 finish(.success(result))
             }
@@ -716,12 +797,13 @@ public actor MailCoreIMAPSession: IMAPSessionProtocol {
     /// worse copy of what the library already does well.
     public func fetchBody(mailboxPath: String, uid: UInt32) async throws -> MessageBodyContent {
         let startedAt = Date()
+        let sid = self.sid
         let bodyOperation = session.fetchParsedMessageOperation(folder: mailboxPath, uid: uid)
         let content: MessageBodyContent = try await runCancellable(bodyOperation) { finish in
             bodyOperation.start { error, parser in
                 if let error {
                     Self.logger.notice(
-                        "fetchBody: \(mailboxPath, privacy: .public) uid=\(uid, privacy: .public) failed elapsed=\(Self.elapsedMs(since: startedAt), privacy: .public)ms"
+                        "sid=\(sid, privacy: .public) fetchBody: \(mailboxPath, privacy: .public) uid=\(uid, privacy: .public) failed elapsed=\(Self.elapsedMs(since: startedAt), privacy: .public)ms"
                     )
                     finish(.failure(Self.mapError(error, mailboxPath: mailboxPath)))
                     return
@@ -741,7 +823,7 @@ public actor MailCoreIMAPSession: IMAPSessionProtocol {
         // Console pull without exposing message content.
         let approxBytes = (content.plainText?.utf8.count ?? 0) + (content.html?.utf8.count ?? 0) + content.parts.reduce(0) { $0 + $1.size }
         Self.logger.notice(
-            "fetchBody: \(mailboxPath, privacy: .public) uid=\(uid, privacy: .public) parts=\(content.parts.count, privacy: .public) approxBytes=\(approxBytes, privacy: .public) elapsed=\(Self.elapsedMs(since: startedAt), privacy: .public)ms"
+            "sid=\(sid, privacy: .public) fetchBody: \(mailboxPath, privacy: .public) uid=\(uid, privacy: .public) parts=\(content.parts.count, privacy: .public) approxBytes=\(approxBytes, privacy: .public) elapsed=\(Self.elapsedMs(since: startedAt), privacy: .public)ms"
         )
 
         // RFC 2231 fallback (docs/roadmap.md): the pinned mailcore2

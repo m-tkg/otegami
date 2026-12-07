@@ -1,6 +1,7 @@
 import Foundation
 import MailTransport
 import OtegamiCore
+import os
 
 /// Phase 3 (IMAP 接続の再利用): TTL 付きの短命接続プール。
 ///
@@ -52,6 +53,8 @@ public actor PooledIMAPSessionFactory {
     private final class IdleEntry: @unchecked Sendable {
         let session: any IMAPSessionProtocol
         var expireTask: Task<Void, Never>?
+        /// 診断ログ用: アイドルに寝かせた時刻。
+        let idleSince = Date()
         init(session: any IMAPSessionProtocol) {
             self.session = session
         }
@@ -162,10 +165,38 @@ public actor PooledIMAPSessionFactory {
     /// 再利用されたセッションはスロットを既に握っているので、ここでは
     /// `openConnectionCounts` を触らない — アイドルの間もサーバー側では
     /// 接続が生きており、その分は最初に張ったときから数え続けている。
-    func checkout(key: AccountKey) -> (any IMAPSessionProtocol)? {
-        guard let entry = idleEntries.removeValue(forKey: key) else { return nil }
+    func checkout(key: AccountKey) async -> (any IMAPSessionProtocol)? {
+        guard let entry = idleEntries.removeValue(forKey: key) else {
+            Self.logger.notice("pool: checkout miss key=\(Self.keyTag(key), privacy: .public) \(self.countsLog(key), privacy: .public)")
+            return nil
+        }
         entry.expireTask?.cancel()
+        let info = await Self.describe(entry.session)
+        let idle = Int(Date().timeIntervalSince(entry.idleSince))
+        Self.logger.notice("pool: checkout hit key=\(Self.keyTag(key), privacy: .public) \(info, privacy: .public) idle=\(idle, privacy: .public)s \(self.countsLog(key), privacy: .public)")
         return entry.session
+    }
+
+    // MARK: - 診断ログ (挙動には影響しない)
+
+    private static let logger = Logger(subsystem: "com.mtkg.otegami", category: "IMAPSessionPool")
+
+    /// アカウントキーの短い識別子 (ホスト名/アドレスは載せない。プロセス内
+    /// でのみ安定するハッシュ値)。
+    nonisolated static func keyTag(_ key: AccountKey) -> String {
+        String(UInt(bitPattern: key.hashValue) % 10000)
+    }
+
+    private static func describe(_ session: any IMAPSessionProtocol) async -> String {
+        await session.diagnostics()?.logDescription ?? IMAPSessionDiagnostics.unknownLogDescription
+    }
+
+    /// `open` は実接続の総数 (アイドル含む)、`inUse` は借り出し中の本数。
+    private func countsLog(_ key: AccountKey) -> String {
+        let open = openConnectionCounts[key, default: 0]
+        let idle = idleEntries[key] == nil ? 0 : 1
+        let waiting = waiters[key]?.count ?? 0
+        return "open=\(open) inUse=\(max(0, open - idle)) idle=\(idle) waiters=\(waiting)"
     }
 
     // MARK: - 同時接続数のスロット
@@ -182,6 +213,7 @@ public actor PooledIMAPSessionFactory {
     func acquireConnectionSlot(key: AccountKey) async throws -> (any IMAPSessionProtocol)? {
         if openConnectionCounts[key, default: 0] < maxConcurrentConnections {
             openConnectionCounts[key, default: 0] += 1
+            Self.logger.notice("pool: new connection slot key=\(Self.keyTag(key), privacy: .public) \(self.countsLog(key), privacy: .public)")
             return nil
         }
 
@@ -190,9 +222,13 @@ public actor PooledIMAPSessionFactory {
         // 直後ならここで拾える。
         if let entry = idleEntries.removeValue(forKey: key) {
             entry.expireTask?.cancel()
+            let info = await Self.describe(entry.session)
+            Self.logger.notice("pool: slot full, took idle key=\(Self.keyTag(key), privacy: .public) \(info, privacy: .public) \(self.countsLog(key), privacy: .public)")
             return entry.session
         }
 
+        let waitStartedAt = Date()
+        Self.logger.notice("pool: waiting for slot key=\(Self.keyTag(key), privacy: .public) \(self.countsLog(key), privacy: .public)")
         let id = UUID()
         let timeout = acquireTimeout
         let sleep = sleep
@@ -203,9 +239,18 @@ public actor PooledIMAPSessionFactory {
         }
         defer { timeoutTask.cancel() }
 
-        return try await withCheckedThrowingContinuation {
-            (continuation: CheckedContinuation<(any IMAPSessionProtocol)?, any Error>) in
-            waiters[key, default: []].append(Waiter(id: id, continuation: continuation))
+        do {
+            let handed: (any IMAPSessionProtocol)? = try await withCheckedThrowingContinuation {
+                (continuation: CheckedContinuation<(any IMAPSessionProtocol)?, any Error>) in
+                waiters[key, default: []].append(Waiter(id: id, continuation: continuation))
+            }
+            let waited = Int(Date().timeIntervalSince(waitStartedAt) * 1000)
+            Self.logger.notice("pool: slot acquired after wait key=\(Self.keyTag(key), privacy: .public) waited=\(waited, privacy: .public)ms handedSession=\(handed != nil, privacy: .public)")
+            return handed
+        } catch {
+            let waited = Int(Date().timeIntervalSince(waitStartedAt) * 1000)
+            Self.logger.notice("pool: slot wait failed key=\(Self.keyTag(key), privacy: .public) waited=\(waited, privacy: .public)ms cancelled=\(error is CancellationError, privacy: .public)")
+            throw error
         }
     }
 
@@ -252,7 +297,9 @@ public actor PooledIMAPSessionFactory {
     /// `PooledIMAPSession.mustDiscardOnDisconnect` の doc comment 参照
     /// (`[LIMIT]` レート制限応答、またはキャンセルで中断されたセッション)。
     func giveBack(key: AccountKey, session: any IMAPSessionProtocol, discard: Bool) async {
+        let info = await Self.describe(session)
         guard !discard else {
+            Self.logger.notice("pool: return discard key=\(Self.keyTag(key), privacy: .public) \(info, privacy: .public)")
             await session.disconnect()
             releaseConnectionSlot(key: key)
             return
@@ -261,10 +308,14 @@ public actor PooledIMAPSessionFactory {
         // そのまま引き渡す。ここで寝かせてしまうと、待ち手はスロットが空く
         // まで進めない一方でこの接続は誰にも使われない、という取り違えが
         // 起きる (使用中の本数は上限のままなので待ち行列も進まない)。
-        guard !handOffToWaiter(key: key, session: session) else { return }
+        guard !handOffToWaiter(key: key, session: session) else {
+            Self.logger.notice("pool: return handed to waiter key=\(Self.keyTag(key), privacy: .public) \(info, privacy: .public)")
+            return
+        }
 
         let entry = IdleEntry(session: session)
         idleEntries[key] = entry
+        Self.logger.notice("pool: return idle key=\(Self.keyTag(key), privacy: .public) \(info, privacy: .public) ttl=\(Int(self.idleTTL), privacy: .public)s \(self.countsLog(key), privacy: .public)")
         let ttl = idleTTL
         let sleep = sleep
         entry.expireTask = Task { [weak self] in
@@ -280,6 +331,8 @@ public actor PooledIMAPSessionFactory {
     private func expireIfStillIdle(key: AccountKey, entry: IdleEntry) async {
         guard idleEntries[key] === entry else { return }
         idleEntries.removeValue(forKey: key)
+        let info = await Self.describe(entry.session)
+        Self.logger.notice("pool: idle expired key=\(Self.keyTag(key), privacy: .public) \(info, privacy: .public)")
         await entry.session.disconnect()
         releaseConnectionSlot(key: key)
     }
@@ -313,6 +366,8 @@ public actor PooledIMAPSessionFactory {
 /// だが、`connect(auth:)`/`disconnect()` だけはプールの checkout/giveBack
 /// を経由する特別な意味を持つ。
 public actor PooledIMAPSession: IMAPSessionProtocol {
+    private static let logger = Logger(subsystem: "com.mtkg.otegami", category: "IMAPSessionPool")
+
     private let pool: PooledIMAPSessionFactory?
     private let config: IMAPConfig
     private var underlying: (any IMAPSessionProtocol)?
@@ -405,6 +460,8 @@ public actor PooledIMAPSession: IMAPSessionProtocol {
         do {
             try await fresh.connect(auth: auth)
             underlying = fresh
+            let info = await fresh.diagnostics()?.logDescription ?? IMAPSessionDiagnostics.unknownLogDescription
+            Self.logger.notice("pool: new session connected key=\(PooledIMAPSessionFactory.keyTag(key), privacy: .public) \(info, privacy: .public)")
         } catch {
             // v1.14.2 UAF 修正 (3): `fresh.connect` が例外を投げても、下位
             // 実装 (`MailCoreIMAPSession`) は TCP/TLS ハンドシェイクまで
@@ -424,6 +481,12 @@ public actor PooledIMAPSession: IMAPSessionProtocol {
             await pool.releaseConnectionSlot(key: key)
             throw error
         }
+    }
+
+    public func diagnostics() async -> IMAPSessionDiagnostics? {
+        guard var info = await underlying?.diagnostics() else { return nil }
+        info.reused = wasReused
+        return info
     }
 
     public func disconnect() async {
@@ -474,6 +537,9 @@ public actor PooledIMAPSession: IMAPSessionProtocol {
                 // `IMAPSessionPool.swift`'s `connect(auth:)` の catch と同じ
                 // 理由 (呼び出し元 Task のキャンセルを継承させない)。
                 let stale = underlying
+                let staleInfo = await stale.diagnostics()?.logDescription ?? IMAPSessionDiagnostics.unknownLogDescription
+                let keyTag = self.accountKey.map { PooledIMAPSessionFactory.keyTag($0) } ?? "-"
+                Self.logger.notice("pool: reused session failed first op, replacing key=\(keyTag, privacy: .public) \(staleInfo, privacy: .public)")
                 Task.detached { await stale.disconnect() }
                 let fresh = await pool.makeUnderlyingSession(config: config)
                 try await fresh.connect(auth: auth)

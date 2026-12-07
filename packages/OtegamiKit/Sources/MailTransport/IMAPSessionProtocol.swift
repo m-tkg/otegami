@@ -272,4 +272,36 @@ public protocol IMAPSessionProtocol: Sendable {
     /// server pushes an update, until the stream's `Task` is cancelled.
     /// M3.
     func idle(mailboxPath: String) -> AsyncThrowingStream<IdleEvent, Error>
+
+    /// 診断ログ専用。既定実装は nil。
+    func diagnostics() async -> IMAPSessionDiagnostics?
+}
+
+/// 診断ログ専用のセッション情報 (挙動には使わない)。`sid` は
+/// `MailCoreIMAPSession` がプロセス内で採番する連番、`ageSeconds` は
+/// 接続成功からの経過秒、`reused` はプールから再利用された接続か。
+public struct IMAPSessionDiagnostics: Sendable, Equatable {
+    public var sid: Int
+    public var ageSeconds: Int?
+    public var reused: Bool?
+
+    public init(sid: Int, ageSeconds: Int?, reused: Bool? = nil) {
+        self.sid = sid
+        self.ageSeconds = ageSeconds
+        self.reused = reused
+    }
+
+    /// ログ用の `sid=3 age=12s reused=true` 形式 (値が無い項目は `-`)。
+    public var logDescription: String {
+        let age = ageSeconds.map { "\($0)s" } ?? "-"
+        let reuse = reused.map { String($0) } ?? "-"
+        return "sid=\(sid) age=\(age) reused=\(reuse)"
+    }
+
+    public static let unknownLogDescription = "sid=- age=- reused=-"
+}
+
+extension IMAPSessionProtocol {
+    /// 既定は nil (テスト用フェイク等は実装不要)。
+    public func diagnostics() async -> IMAPSessionDiagnostics? { nil }
 }
