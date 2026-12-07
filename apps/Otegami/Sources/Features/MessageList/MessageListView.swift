@@ -179,6 +179,9 @@ struct MessageListView: View {
     /// (declaring `@Environment(\.scenePhase)` directly is enough; no
     /// binding needed since this view never itself drives scene phase).
     @Environment(\.scenePhase) private var scenePhase
+    /// 2ペイン (iPad regular 幅) 判定用 — `clearSelectionIfRemoved` 参照。
+    /// macOS では常に `nil`。
+    @Environment(\.horizontalSizeClass) var horizontalSizeClass
 
     // `summaries`/`isSyncing`/`syncErrorMessage`/`syncProgress`/
     // `activeSyncTask` below: access widened from `private` to internal —
@@ -934,8 +937,9 @@ struct MessageListView: View {
         // 次のキー入力までは古い結果が残っていた。
         .onChange(of: isThreadingEnabled) { _, _ in scheduleSearch() }
         #endif
-        .onChange(of: summaries) { _, newValue in
+        .onChange(of: summaries) { oldValue, newValue in
             onSummariesChanged(newValue.compactMap(\.thread.id))
+            scheduleClearSelectionIfRemoved(old: oldValue, new: newValue)
         }
         .onChange(of: selection) { _, _ in
             if !availableScopes.contains(searchScope) { searchScope = .all }

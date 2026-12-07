@@ -3,6 +3,41 @@ import OtegamiStore
 import SyncEngine
 
 extension MessageListView {
+    /// 一覧と詳細が並ぶ構成 (macOS / iPad regular 幅) で、開いているスレッドが
+    /// 他端末でのアーカイブ等により同期で一覧から消えたとき、詳細ペインに
+    /// 消えたスレッドが残り続けないよう選択を解除する。
+    ///
+    /// - 直前の `summaries` に居て新しい `summaries` から消えた場合だけ対象
+    ///   (ページング・検索・切替で最初から居ないものは触らない)。
+    /// - 未読のみ/フラグのみ表示中は、既読化などで行が消えても詳細は残したい
+    ///   ので対象外。検索中も対象外。
+    /// - 自端末の削除/アーカイブは詳細側の `onThreadRemoved` が「次のメールへ」
+    ///   を決める。それと競合しないよう少し待ち、まだ同じスレッドが選択された
+    ///   まま一覧に無い場合だけ解除する。
+    func scheduleClearSelectionIfRemoved(old: [ThreadSummary], new: [ThreadSummary]) {
+        guard showsDetailBesideList, !isSearchActive else { return }
+        guard !persistedUnreadOnly, !persistedPinnedOnly else { return }
+        guard let current = selectedThreadId else { return }
+        let newIds = Set(new.compactMap(\.thread.id))
+        guard !newIds.contains(current), old.contains(where: { $0.thread.id == current }) else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard selectedThreadId == current else { return }
+            guard !summaries.contains(where: { $0.thread.id == current }) else { return }
+            selectedThreadIds.remove(current)
+            selectedMessageId = nil
+            selectedThreadId = nil
+        }
+    }
+
+    private var showsDetailBesideList: Bool {
+        #if os(macOS)
+        true
+        #else
+        horizontalSizeClass == .regular
+        #endif
+    }
+
     func enterSelectionMode(startingWith threadId: Int64) {
         guard !isSelecting else { return }
         isSelecting = true
