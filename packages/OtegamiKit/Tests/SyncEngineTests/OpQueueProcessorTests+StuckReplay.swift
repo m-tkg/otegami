@@ -110,6 +110,40 @@ struct OpQueueProcessorStuckReplayTests {
         #expect(entriesAfterSecondAttempt.allSatisfy { $0.parsedOutcome == .aborted })
     }
 
+    @Test("a connect() that succeeds only after the replay timed out is disconnected, not leaked")
+    func lateConnectAfterTimeoutIsDisconnected() async throws {
+        let database = try AppDatabase.makeInMemory()
+        let (account, inbox) = try await makeAccountWithMailboxes(database: database)
+        try await database.dbWriter.write { db in
+            try OpQueue.enqueueSetFlags(
+                accountId: account.id, mailboxId: inbox.id!, uidValidity: inbox.uidValidity,
+                uids: [1], flags: .seen, db: db
+            )
+        }
+
+        // 実機: Gmail のログインが 52 秒かかった後に成功し、その接続が
+        // 誰にも閉じられず接続枠を握り続けた。
+        let connectGate = FakeIMAPSession.AsyncCallGate()
+        let recorder = FakeIMAPSession.CallRecorder()
+        let script = FakeIMAPSession.Script(mailboxes: [], statusByPath: [:], connectGate: connectGate)
+        let processor = OpQueueProcessor(
+            database: database,
+            sessionFactory: { config in FakeIMAPSession(config: config, script: script, recorder: recorder) },
+            connectTimeout: 0.05
+        )
+
+        await #expect(throws: (any Error).self) {
+            try await processor.replay(account: account, auth: auth)
+        }
+        #expect(recorder.disconnectCount == 0)
+
+        await connectGate.open()
+        for _ in 0..<100 where recorder.disconnectCount == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(recorder.disconnectCount == 1)
+    }
+
     // MARK: - 2. apply() のハング (STORE 送信中) → タイムアウトで中断 → in-flight 解放
 
     @Test("a hung op apply() times out, aborts with a connection-level error, and releases in-flight so a later replay can proceed")
