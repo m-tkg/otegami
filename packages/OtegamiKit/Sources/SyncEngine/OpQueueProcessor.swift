@@ -446,13 +446,9 @@ public actor OpQueueProcessor {
         let dueOps = Array(allDueOps.prefix(replayBatchLimit))
         let hasMoreDue = allDueOps.count > dueOps.count
 
+        Self.replayLogger.notice("replayPass start accountId=\(account.id, privacy: .private) dueOps=\(allDueOps.count, privacy: .public) batch=\(dueOps.count, privacy: .public)")
         let session = sessionFactory(account.imapConfig)
-        try await Self.withTimeout(
-            seconds: connectTimeout,
-            timeoutError: MailTransportError.connectionFailed(underlyingDescription: "IMAP接続がタイムアウトしました(\(Int(self.connectTimeout))秒)")
-        ) {
-            try await session.connect(auth: auth)
-        }
+        try await connectForReplay(session: session, auth: auth, accountId: account.id)
         defer {
             let session = session
             Task { await session.disconnect() }
@@ -504,6 +500,34 @@ public actor OpQueueProcessor {
         }
         Self.opReflectLogger.notice("replay completed accountId=\(account.id, privacy: .private) succeeded=\(result.succeeded) discardedStale=\(result.discardedStale) retrying=\(result.retrying) permanentlyFailed=\(result.permanentlyFailed) affectedMailboxCount=\(result.affectedMailboxIds.count)")
         return ReplayPassOutcome(result: result, hasMoreDue: hasMoreDue)
+    }
+
+    private static let replayLogger = Logger(subsystem: "com.mtkg.otegami", category: "OpQueueReplay")
+
+    /// `replayPass` の接続フェーズ (タイムアウト付き)。診断ログのみ追加で、
+    /// 挙動は従来のインライン実装と同一。タイムアウトで放棄された接続タスク
+    /// は止められず、その `session` は (接続が後から成功しても) 明示的に
+    /// `disconnect()` されない — `defer` の登録が接続の後ろにあるため。
+    private func connectForReplay(session: any IMAPSessionProtocol, auth: MailAuth, accountId: String) async throws {
+        let startedAt = Date()
+        let timeout = connectTimeout
+        Self.replayLogger.notice("replayPass connect start accountId=\(accountId, privacy: .private) timeout=\(Int(timeout), privacy: .public)s")
+        do {
+            try await Self.withTimeout(
+                seconds: timeout,
+                timeoutError: MailTransportError.connectionFailed(underlyingDescription: "IMAP接続がタイムアウトしました(\(Int(self.connectTimeout))秒)")
+            ) {
+                try await session.connect(auth: auth)
+            }
+        } catch {
+            let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+            let kind = error is CancellationError ? "cancellation" : String(describing: type(of: error))
+            Self.replayLogger.notice("replayPass connect failed accountId=\(accountId, privacy: .private) elapsed=\(ms, privacy: .public)ms errorType=\(kind, privacy: .public) timedOut=\(Double(ms) >= timeout * 1000, privacy: .public) — the connect task is abandoned if it timed out (session is not disconnected)")
+            throw error
+        }
+        let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+        let info = await session.diagnostics()?.logDescription ?? IMAPSessionDiagnostics.unknownLogDescription
+        Self.replayLogger.notice("replayPass connect ok accountId=\(accountId, privacy: .private) \(info, privacy: .public) elapsed=\(ms, privacy: .public)ms")
     }
 
     /// Races `operation` against `seconds` and returns whichever finishes
