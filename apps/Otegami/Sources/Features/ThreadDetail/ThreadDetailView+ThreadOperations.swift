@@ -360,6 +360,12 @@ extension ThreadDetailView {
     }
 
     private func replaySoon() async {
+        await BackgroundGrace.run(name: "otegami.replayOpQueue") {
+            await replayNow()
+        }
+    }
+
+    private func replayNow() async {
         guard let accountId, let account = environment.accounts.first(where: { $0.id == accountId }) else { return }
         guard let auth = try? await environment.auth(for: account) else { return }
         _ = try? await environment.syncCoordinator.replayOpQueue(for: account, auth: auth)

@@ -1427,7 +1427,23 @@ struct MessageListView: View {
         }
     }
 
+    /// 同期的にバックグラウンドタスクを開始してからリプレイを起動する版。
+    /// 離脱直前の経路 (`dismissPendingUndo` 等) 用。
+    func replayOpQueueInGrace(accountIds: Set<String>) {
+        BackgroundGrace.launch(name: "otegami.replayOpQueue") { [self] in
+            for accountId in accountIds {
+                await replayOpQueueSoon(accountId: accountId)
+            }
+        }
+    }
+
     func replayOpQueueSoon(accountId: String) async {
+        await BackgroundGrace.run(name: "otegami.replayOpQueue") {
+            await replayOpQueueNow(accountId: accountId)
+        }
+    }
+
+    private func replayOpQueueNow(accountId: String) async {
         guard let account = environment.accounts.first(where: { $0.id == accountId }) else { return }
         guard let auth = try? await environment.auth(for: account) else { return }
         _ = try? await environment.syncCoordinator.replayOpQueue(for: account, auth: auth)
