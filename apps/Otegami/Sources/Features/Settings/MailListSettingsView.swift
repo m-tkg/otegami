@@ -139,7 +139,7 @@ struct MailListSettingsView: View {
         #endif
 
         // 実機フィードバック「アーカイブ時に既読にする」: スワイプ・
-        // 一括操作 (アカウントでグループ化表示/macOS ⌘E)・push 通知の
+        // 一括操作 (アカウントでグループ化表示/macOS ⌘B)・push 通知の
         // アクションボタン、アーカイブを実行する経路すべてに効く
         // (`MessageRemoval.commit(_:...:markSeenOnArchive:)`のドキュメント
         // コメント参照)。`swipeSection`のすぐ下、`confirmBulkAction`と

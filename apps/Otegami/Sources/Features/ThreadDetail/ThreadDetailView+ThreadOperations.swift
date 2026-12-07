@@ -104,7 +104,7 @@ extension ThreadDetailView {
     /// `summary.thread.id`/`summary.singleMessageId` for a `nil`-
     /// `flatMessageId` summary, never `latestMessage` itself).
     /// Task #165: relaxed from `private` to internal (same module, no
-    /// behavior change) so `RootView`'s new ⌘E/⇧⌘U menu-command handlers
+    /// behavior change) so `RootView`'s new ⌘B/⇧⌘U menu-command handlers
     /// (`archiveSelectedThread()`/`toggleReadSelectedThread()`) can build the
     /// same `ThreadSummary` adapter this view's own `commitRemoval(_:)`/
     /// `applyReadState(markingRead:)`-equivalent logic needs, instead of
@@ -116,7 +116,7 @@ extension ThreadDetailView {
             var summary = ThreadSummary(flatMessage: message, accountId: accountId)
             // Task #151: not read by `MessageRemoval.commit`/`actionTargets`
             // itself, but read by `RootView.archiveSelectedThread()` (macOS
-            // ⌘E) to pick `.archive` vs `.unarchive`, so it has to carry the
+            // ⌘B) to pick `.archive` vs `.unarchive`, so it has to carry the
             // same answer this screen's own footer slot shows.
             summary.isArchived = try ThreadQuery.isMessageArchived(messageId: singleMessageId, db: db)
             return summary
@@ -126,7 +126,7 @@ extension ThreadDetailView {
         // 集約を使う — 理由は `ThreadDetailView.isThreadArchived` の doc
         // comment。この summary の `isArchived` は
         // `RootView.archiveSelectedThread()` が `.archive`/`.unarchive` の
-        // 選択にそのまま使うので、OR のままだと ⌘E だけが古い判定で
+        // 選択にそのまま使うので、OR のままだと ⌘B だけが古い判定で
         // 「アーカイブ解除」に化け、フッターのスロットと食い違う。
         summary.isArchived = try ThreadQuery.isThreadFullyArchived(threadId: threadId, db: db)
         return summary

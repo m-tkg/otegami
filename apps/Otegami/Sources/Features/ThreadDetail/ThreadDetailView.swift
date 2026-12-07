@@ -99,7 +99,7 @@ struct ThreadDetailView: View {
     /// (`MessageDetailFooterToolbar`'s doc comment — macOS では未配線)。
     var onSearchFromSender: ((String) -> Void)?
     /// Task #184: called every time `isThreadArchived` is (re)computed —
-    /// lets a caller with its own macOS ⌘E menu label (`RootView
+    /// lets a caller with its own macOS ⌘B menu label (`RootView
     /// .isSelectedThreadArchived`, `OtegamiApp.swift`'s `detailColumn`) stay
     /// in sync with this same thread's live archived state instead of
     /// running a second, independent query. `nil` (the default — every

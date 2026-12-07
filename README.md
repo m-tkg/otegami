@@ -152,7 +152,7 @@ other feature works fine without it). See
   Settings.
 - **macOS**: right-click context menus (message list rows, thread
   messages, drafts), native menu bar commands (⌘N new, ⌘R reply, ⇧⌘R
-  reply all, ⇧⌘F forward, ⌘E archive, ⇧⌘U toggle read/unread, ⌘⌫
+  reply all, ⇧⌘F forward, ⌘B archive, ⇧⌘U toggle read/unread, ⌘⌫
   delete, ⌘F focus search, ⌘]/⌘[ switch mailbox), a native Settings
   scene, a standalone compose window, and a 3-pane
   `NavigationSplitView` layout. The unified inbox's "Group by account"
