@@ -642,6 +642,43 @@ extension AppEnvironment {
         }
     }
 
+    #if os(iOS)
+    /// Starts (or restarts) the active-session observer that removes delivered
+    /// iOS notifications once their referenced messages are read, deleted, or
+    /// archived/moved out of INBOX.
+    ///
+    /// Subscribing immediately emits once (covering messages already handled
+    /// locally or synced in the background by `NotificationService` before the
+    /// app opened), and subsequently re-runs whenever foreground sync, IDLE,
+    /// or in-app read/archive/delete/account-removal writes touch the tracked
+    /// tables. Independent of `BadgeCenter`'s `.badgeSetting == .enabled`
+    /// guard so users with icon badges disabled still get handled banners
+    /// cleared.
+    func startDeliveredNotificationReconciliation() {
+        cancelDeliveredNotificationObservationTask()
+        let observation = DeliveredNotificationCenter.makeObservation()
+        storeDeliveredNotificationObservationTask(Task { [database] in
+            do {
+                for try await _ in observation.values(in: database.dbWriter, bufferingPolicy: .bufferingNewest(1)) {
+                    guard !Task.isCancelled else { return }
+                    await DeliveredNotificationCenter.reconcile(database: database)
+                }
+            } catch {
+                // Best-effort — a failing observation (including DB suspension
+                // right as the app backgrounds) is restarted on the next
+                // `.active` transition.
+            }
+        })
+    }
+
+    /// Cancels the active-session delivered-notification observer when leaving
+    /// `.active` so it never issues SQLite reads across a `0xDEAD10CC`
+    /// suspension boundary.
+    func stopDeliveredNotificationReconciliation() {
+        cancelDeliveredNotificationObservationTask()
+    }
+    #endif
+
     private func requestAPNsToken() async throws -> String {
         #if os(iOS)
         do {
