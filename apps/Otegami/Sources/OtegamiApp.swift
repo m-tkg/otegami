@@ -404,6 +404,7 @@ struct RootView: View {
                 // through the exact same `Database.suspendNotification`
                 // GRDB itself defines.
                 if newPhase == .background || newPhase == .inactive {
+                    environment.stopDeliveredNotificationReconciliation()
                     NotificationCenter.default.post(name: Database.suspendNotification, object: nil)
                 }
                 #endif
@@ -812,6 +813,11 @@ struct RootView: View {
             // shared App Group database/`NotificationService` Extension to
             // race in the first place.
             await environment.notifyDatabaseChangesFromPush()
+            // 配信済み通知の整理: 既読・アーカイブ・削除済みのメールに対応する
+            // 通知だけを通知センターから取り除く。アクティブ復帰直後の1回と、
+            // 以降の同期・既読化・アーカイブ等の DB 変更の双方をこの監視が
+            // カバーする (未読のまま残っている通知は消さない)。
+            environment.startDeliveredNotificationReconciliation()
             #endif
             // 新着確認 (replay + incremental sync) を IDLE ループ確立より
             // 先に走らせる: `startIdleLoops` は全アカウント分の TLS+LOGIN
@@ -867,6 +873,7 @@ struct RootView: View {
             // `SQLITE_ABORT` gracefully — no crash, no error banner).
             // iOS-only, same reasoning as the `.active` case's matching call.
             #if os(iOS)
+            environment.stopDeliveredNotificationReconciliation()
             await environment.suspendSharedDatabaseIfNeeded()
             #endif
             await environment.syncCoordinator.stopAllIdleLoops()

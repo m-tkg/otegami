@@ -189,6 +189,10 @@ final class AppEnvironment {
     /// argument has to track the current account list. See
     /// `restartBadgeObservationIfNeeded(accountIds:)`.
     @ObservationIgnored private var badgeObservationTask: Task<Void, Never>?
+    /// Keeps iOS Notification Center in sync with local read/archive/delete
+    /// state while the app is `.active` — cancelled whenever the app leaves
+    /// `.active` so its DB reads never race `0xDEAD10CC` suspension.
+    @ObservationIgnored private var deliveredNotificationObservationTask: Task<Void, Never>?
     /// Set once `BadgeCenter.requestAuthorizationIfNeeded()` has actually
     /// been called this launch — guards against re-requesting on every
     /// single `accounts` change (harmless either way since the OS itself is
@@ -216,6 +220,15 @@ final class AppEnvironment {
 
     func storeBadgeObservationTask(_ task: Task<Void, Never>) {
         badgeObservationTask = task
+    }
+
+    func cancelDeliveredNotificationObservationTask() {
+        deliveredNotificationObservationTask?.cancel()
+        deliveredNotificationObservationTask = nil
+    }
+
+    func storeDeliveredNotificationObservationTask(_ task: Task<Void, Never>) {
+        deliveredNotificationObservationTask = task
     }
 
     /// design-phase-3 (1i/1k, `docs/translation.md`); Task #159 (メール翻訳を
@@ -1103,6 +1116,7 @@ final class AppEnvironment {
     deinit {
         accountsObservationTask?.cancel()
         badgeObservationTask?.cancel()
+        deliveredNotificationObservationTask?.cancel()
         settingsChangeDebounceTask?.cancel()
         if let cloudSyncNotificationObserver {
             NotificationCenter.default.removeObserver(cloudSyncNotificationObserver)
